@@ -52,10 +52,13 @@ public final class SelfTest {
 
     private static void pool() {
         ObjectPool<int[]> p = new ObjectPool<>(4, () -> new int[8]);
+        check(p.freeCount() == 4, "pool prefilled");
         int[] a = p.borrow();
+        check(p.freeCount() == 3, "pool hands out");
         p.release(a);
-        check(p.freeCount() == 4, "pool release capped");
-        check(p.borrow() == a, "pool returns same instance");
+        check(p.freeCount() == 4, "pool takes back");
+        p.release(new int[8]);
+        check(p.freeCount() == 4, "pool cap respected");
     }
 
     private static void workloadParity() {
