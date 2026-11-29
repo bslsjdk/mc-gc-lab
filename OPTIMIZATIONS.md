@@ -105,6 +105,43 @@ Minecraft version where the method signature differs it must stay out of the way
 rather than refuse to load. The counter inside it stays active in both A/B runs so
 the two runs still prove they did the same work; only the cache is behind the flag.
 
+### Tail latency — what the allocation drop actually bought
+
+Bytes per tick is what this project optimises; it is not what a player feels. So the
+probe records the wall time of every measured tick and every GC pause inside it,
+for exactly the ticks whose allocation was counted.
+
+Run `46308206151`, both caches on, 2400 measured ticks each:
+
+```
+                    baseline      optimized
+alloc B/tick        836,509       633,218      -24.30%
+tick p50            2.78 ms       3.11 ms
+tick p99            5.35 ms       5.48 ms      +2.4%  (gate is +25%)
+tick max            19.62 ms      20.62 ms
+GC pauses           3             4
+GC total pause      45.0 ms       22.0 ms      -51%
+GC max pause        15.00 ms      16.00 ms
+```
+
+The honest reading: the allocation drop is real and reproducible (24.30% here,
+26.73% in the earlier run — the spread is run-to-run noise on a shared CI runner),
+GC **total** pause time halves, and the tick-time tail does not improve. p99 moves
+by 0.13 ms, which is inside the noise of a 2400-tick sample, and the p99 gate at
++25% exists only to catch a cache that turns a cheap allocation into an expensive
+lookup.
+
+That is worth saying plainly rather than dressing up: at 200 entities on superflat,
+the server is not GC-bound — three or four young collections in 2400 ticks, worst
+pause 16 ms. Removing a quarter of the garbage removes half the pause budget, but
+there was almost nothing to remove. The tail would matter on a real world with
+thousands of entities and a small heap; this rig cannot prove that, and this
+document does not claim it.
+
+The gate is on p99 rather than on the average for that reason: an optimization that
+lowers average allocation while making the worst tick slower is a bad trade, and CI
+now fails it.
+
 ## Rejected, and why
 
 ### `voxelshape-move-cache`, first attempt — reported as inert, actually broken
