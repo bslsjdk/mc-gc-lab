@@ -22,6 +22,8 @@ neoForge {
             programArgument '--nogui'
             loadedMods = []
             systemProperty 'gclab.bench', 'true'
+            systemProperty 'gclab.stopAfterTicks', findProperty('gclabStopTicks') ?: '0'
+            systemProperty 'gclab.ffm', findProperty('gclabFfm') ?: 'false'
         }
         configureEach { logLevel = org.slf4j.event.Level.INFO }
     }
@@ -59,6 +61,7 @@ tasks.register('selfTest', JavaExec) {
     description = 'Runs the allocation-lab self checks.'
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'dev.gclab.SelfTest'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
 }
 
 // Allocation benchmark, runnable locally and in CI: `gradle bench`.
@@ -70,4 +73,6 @@ tasks.register('bench', JavaExec) {
     systemProperty 'gclab.warmup', findProperty('gclabWarmup') ?: '200'
     systemProperty 'gclab.iters', findProperty('gclabIters') ?: '400'
     systemProperty 'gclab.budgetBytes', findProperty('gclabBudget') ?: '0'
+    systemProperty 'gclab.ffm', findProperty('gclabFfm') ?: 'false'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
 }

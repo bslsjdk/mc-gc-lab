@@ -28,9 +28,25 @@ smooth world and a 400 ms stall every few seconds.
 
 ```bash
 gradle selfTest     # correctness: optimized path must match baseline checksum
-gradle bench        # allocation + timing report
-gradle runPackagedServer  # real dedicated server, mod installed from the jar
+gradle bench        # allocation + timing report, per tick phase
+gradle bench -PgclabFfm=true   # same, block-id table off-heap (java.lang.foreign)
+gradle runPackagedServer -PgclabStopTicks=600   # real dedicated server, 600 ticks
 ```
+
+On a real server the probe prints a whole-tick number (vanilla churn, the
+reference) plus one line per lab phase:
+
+```
+[gclab] ticks=200 avg=7,926 B/tick peak=..., total=...
+[gclab] phase entity avg=0 B/tick peak=0 B
+[gclab] phase block_entity avg=0 B/tick peak=0 B
+[gclab] phase chunk_gen avg=0 B/tick peak=0 B
+[gclab] phase network_flush avg=0 B/tick peak=0 B
+```
+
+The server smoke job builds the jar, copies it into `run/mods/`, boots a real
+dedicated server, runs the embedded benchmark and stops itself after
+`gclab.stopAfterTicks`.
 
 The benchmark fails the build when the optimized path allocates more than
 `-PgclabBudget=<bytes>`. Default budget is 0 bytes per iteration.

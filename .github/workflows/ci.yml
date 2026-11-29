@@ -29,13 +29,24 @@ jobs:
         run: gradle --no-daemon selfTest
       - name: Allocation benchmark
         run: |
+          set -o pipefail
           gradle --no-daemon -q bench -PgclabBudget=0 | tee bench.txt
           grep -q 'BENCH_RESULT=PASS' bench.txt
+          grep -q 'alloc_ratio=0.0000' bench.txt
+          grep -q 'optimized_by_phase entity=0  block_entity=0  chunk_gen=0  network_flush=0' bench.txt
+      - name: Off-heap (FFM) benchmark
+        run: |
+          set -o pipefail
+          gradle --no-daemon -q bench -PgclabFfm=true -PgclabIters=60 -PgclabWarmup=20 | tee bench-ffm.txt
+          grep -q 'BENCH_RESULT=PASS' bench-ffm.txt
+          grep -q 'ffm=on offheap_block_bytes=' bench-ffm.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: bench-report
-          path: bench.txt
+          path: |
+            bench.txt
+            bench-ffm.txt
           if-no-files-found: ignore
 
   server-smoke:
@@ -51,12 +62,25 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.2.0'
+      - name: Build the mod jar
+        run: gradle --no-daemon build -x test
+      - name: Install the jar into the server mods directory
+        run: |
+          mkdir -p run/mods
+          cp build/libs/gclab-*.jar run/mods/
+          ls -l run/mods
       - name: Dedicated server with the packaged jar
         run: |
-          timeout 900 gradle --no-daemon runPackagedServer --stacktrace 2>&1 | tee server.log
-          grep -q 'gclab' server.log
-          grep -qE 'BENCH_RESULT=(PASS|FAIL)' server.log || true
+          set -o pipefail
+          timeout 600 gradle --no-daemon runPackagedServer --stacktrace -PgclabStopTicks=600 2>&1 | tee server.log
+          grep -q '\[gclab\] tick allocation probe active' server.log
+          grep -q 'BENCH_RESULT=PASS' server.log
+          grep -qE '\[gclab\] phase entity avg=0 B/tick' server.log
+          grep -qE '\[gclab\] phase block_entity avg=0 B/tick' server.log
+          grep -qE '\[gclab\] phase chunk_gen avg=0 B/tick' server.log
+          grep -qE '\[gclab\] phase network_flush avg=0 B/tick' server.log
           if grep -q 'BENCH_RESULT=FAIL' server.log; then exit 1; fi
+          echo "SERVER_SMOKE=PASS"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

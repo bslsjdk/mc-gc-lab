@@ -20,7 +20,8 @@ public final class GcLab {
     }
 
     private static void onServerStarted(ServerStartedEvent event) {
-        TickAllocProbe.install();
+        // Run the standalone benchmark before the probe so its garbage does not
+        // land in the first measured tick window.
         if (Boolean.getBoolean("gclab.bench")) {
             System.out.println("[gclab] running embedded benchmark");
             try {
@@ -30,5 +31,6 @@ public final class GcLab {
                 t.printStackTrace();
             }
         }
+        TickAllocProbe.install();
     }
 }
