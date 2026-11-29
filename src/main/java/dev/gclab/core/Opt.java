@@ -11,19 +11,20 @@ package dev.gclab.core;
  * cannot claim an improvement that no code produced: if the list is empty, the
  * A/B difference is noise, not optimization.
  *
- * <p>{@link #ENABLED} is {@code static final}, so the JIT folds the guard in each
- * mixin to a constant. That matters: the mixins are always applied, so if the
- * guard cost anything the baseline run would pay it too and the A/B would be
- * measuring the guard instead of the optimization.
+ * <p>Empty on purpose right now. The voxelshape-move cache was measured on a real
+ * server and rejected: only 14 whole-block {@code VoxelShape.move} calls happened
+ * in 2400 ticks, 1 of them hit, and the run allocated 1.40% more than baseline.
+ * The profile's 12.4% for that site comes from a few fractional-offset calls that
+ * each build a large shape, not from many repeatable ones, so memoising it cannot
+ * help. Keeping a dead optimization registered would turn the next A/B into a
+ * claim without a cause.
  */
 public final class Opt {
 
     private static final boolean ENABLED = Boolean.getBoolean("gclab.optimize");
 
     /** Names of optimizations that are compiled in. Keep this honest. */
-    private static final String[] REGISTERED = {
-        "voxelshape-move-cache"
-    };
+    private static final String[] REGISTERED = {};
 
     private Opt() {}
 
