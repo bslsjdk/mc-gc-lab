@@ -60,13 +60,29 @@ jobs:
           jar=$(find build/libs -maxdepth 1 -name 'gclab-*.jar' ! -name '*-sources.jar' -print -quit)
           test -n "$jar"
           cp "$jar" run/mods/
+
+          # An empty dedicated server pauses itself after 60s with no players, and a
+          # paused server stops ticking. That is exactly what made the first runs
+          # hang until the shell timeout: the tick counter froze at 1000 and the
+          # stop condition at 1200 was never reached.
+          cat > run/server.properties <<'PROPS'
+          pause-when-empty-seconds=0
+          sync-chunk-writes=false
+          view-distance=6
+          simulation-distance=6
+          spawn-protection=0
+          max-tick-time=-1
+          online-mode=false
+          PROPS
+          sed -i 's/^ *//' run/server.properties
+
           timeout 900 gradle --no-daemon runPackagedServer --stacktrace \
-            -PgclabStopTicks=1200 -PgclabAutotest=true 2>&1 | tee server.log
+            -PgclabStopTicks=1200 -PgclabAutotest=true -PgclabMaxWall=600 2>&1 | tee server.log
 
           echo "=== hooks ==="
           grep -E '\[gclab\] (hook attached|phase hooks attached)' server.log || true
           grep -q '\[gclab\] tick allocation probe active' server.log
-          grep -q '\[gclab\] phase hooks attached: 3/3' server.log
+          grep -q '\[gclab\] phase hooks attached: 4/4' server.log
           if grep -q 'hook not attached' server.log; then
             echo "a phase hook failed to apply; the split is incomplete"
             exit 1
@@ -76,7 +92,7 @@ jobs:
           grep -q '\[gclab\] autotest: load issued' server.log
 
           echo "=== phases ==="
-          grep -E '\[gclab\] phase ' server.log | tail -12
+          grep -E '\[gclab\] (phase |split )' server.log | tail -14
 
           # The whole-tick number is real vanilla allocation.
           bytes=$(grep -oE 'ticks=[0-9]+ avg=[0-9,]+ B/tick' server.log | tail -1 \
@@ -103,8 +119,13 @@ jobs:
           echo "chunk_gen: ${cbytes:-0} B/tick"
           test "${cbytes:-0}" -gt 0
 
-          # The remainder must be reported, not silently dropped.
+          # The level tick bracket and the remainder must both be reported.
+          grep -qE '\[gclab\] phase level_tick avg=[0-9]+ B/tick' server.log
+          grep -qE '\[gclab\] split level_tick avg=[0-9]+ B/tick outside_level avg=-?[0-9]+ B/tick' server.log
           grep -qE '\[gclab\] phase unattributed avg=-?[0-9]+ B/tick share=-?[0-9]+%' server.log
+
+          # The run must end by itself, not by the shell timeout.
+          grep -q '\[gclab\] stopAfterTicks=' server.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
