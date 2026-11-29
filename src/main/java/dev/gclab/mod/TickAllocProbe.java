@@ -23,6 +23,12 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
  * entirely" (network, saves, server bookkeeping). A large unattributed slice
  * stays visible instead of being hidden behind a tidy list of zeros.
  *
+ * <p>A warmup window is skipped before accounting starts. Chunk generation,
+ * lighting and the first passes over freshly summoned mobs are one-off costs; if
+ * they land inside the measured window, the average of a short run is dominated
+ * by them and two runs with identical settings still differ by tens of percent.
+ * The allocation profile is started at the same boundary, for the same reason.
+ *
  * <p>The run always terminates. The tick budget ends it from the tick thread,
  * and a watchdog thread ends it on wall clock even when the server has paused
  * itself and stopped ticking entirely — that failure mode previously turned the
@@ -39,10 +45,12 @@ public final class TickAllocProbe {
     private static long totalBytes;
     private static long totalTicks;
     private static int stopAfterTicks;
+    private static int warmupTicks;
     private static long maxWallMillis;
     private static long startedAt;
     private static boolean installed;
     private static boolean stopping;
+    private static boolean warm;
     private static MinecraftServer server;
 
     private TickAllocProbe() {}
@@ -57,8 +65,10 @@ public final class TickAllocProbe {
         }
 
         stopAfterTicks = Integer.getInteger("gclab.stopAfterTicks", 0);
+        warmupTicks = Integer.getInteger("gclab.warmupTicks", 400);
         maxWallMillis = Integer.getInteger("gclab.maxWall", 0) * 1000L;
         startedAt = System.currentTimeMillis();
+        warm = warmupTicks <= 0;
         Phases.setActive(true);
         Opt.report();
 
@@ -68,6 +78,7 @@ public final class TickAllocProbe {
         int attached = Phases.attachedCount();
         System.out.println("[gclab] tick allocation probe active, report every " + REPORT_EVERY + " ticks");
         System.out.println("[gclab] phase hooks attached: " + attached + "/" + Phases.COUNT);
+        System.out.println("[gclab] warmup ticks skipped: " + warmupTicks);
         if (attached == 0) {
             System.out.println("[gclab] WARNING no phase hook attached, only the whole-tick number is real");
         }
@@ -116,6 +127,17 @@ public final class TickAllocProbe {
         long now = Alloc.bytes();
         long tickBytes = now - tickStart;
         tickStart = -1;
+
+        if (!warm) {
+            if (--warmupTicks <= 0) {
+                warm = true;
+                // Start the profile at the same boundary the accounting starts,
+                // so class ranking and phase numbers describe the same window.
+                AllocProfile.start();
+                System.out.println("[gclab] warmup finished, measuring starts now");
+            }
+            return;
+        }
 
         windowBytes += tickBytes;
         windowTicks++;
