@@ -24,6 +24,13 @@ neoForge {
             systemProperty 'gclab.bench', 'true'
             systemProperty 'gclab.stopAfterTicks', findProperty('gclabStopTicks') ?: '0'
             systemProperty 'gclab.maxWall', findProperty('gclabMaxWall') ?: '0'
+            // Warmup: chunk generation, lighting and the first pass over freshly
+            // summoned mobs are one-off costs. Counting them makes two identical
+            // runs differ by tens of percent.
+            systemProperty 'gclab.warmupTicks', findProperty('gclabWarmupTicks') ?: '400'
+            systemProperty 'gclab.autotest.ground', findProperty('gclabGround') ?: '-60'
+            systemProperty 'gclab.autotest.entities', findProperty('gclabEntities') ?: '200'
+            systemProperty 'gclab.autotest.radius', findProperty('gclabRadius') ?: '6'
             systemProperty 'gclab.ffm', findProperty('gclabFfm') ?: 'false'
             systemProperty 'gclab.warmup', findProperty('gclabWarmup') ?: '200'
             systemProperty 'gclab.iters', findProperty('gclabIters') ?: '400'
