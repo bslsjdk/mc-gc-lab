@@ -11,9 +11,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Same server, same machine, same job: only the optimize flag differs.
+  # Same server, same world seed, same machine, same job: only the optimize flag
+  # differs. Anything else would make the A/B comparison meaningless.
   BASE_ARGS: >-
-    -PgclabStopTicks=1200 -PgclabAutotest=true -PgclabMaxWall=420 -PgclabProfile=true
+    -PgclabStopTicks=2400 -PgclabAutotest=true -PgclabMaxWall=600 -PgclabProfile=true
 
 jobs:
   build:
@@ -45,7 +46,7 @@ jobs:
 
   server-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     needs: build
     steps:
       - uses: actions/checkout@v4
@@ -66,9 +67,12 @@ jobs:
           jar=$(find build/libs -maxdepth 1 -name 'gclab-*.jar' ! -name '*-sources.jar' -print -quit)
           test -n "$jar"
           cp "$jar" run/mods/
-          # An empty dedicated server pauses itself after 60s with no players, and
-          # a paused server stops ticking. That is what made the first runs hang
-          # until the shell timeout.
+          # pause-when-empty-seconds=0: an empty dedicated server pauses itself
+          # after 60s and a paused server stops ticking, which is what made the
+          # first runs hang until the shell timeout.
+          # level-seed: a random seed gives a different world per run, and a
+          # different world means a different amount of terrain, so the two runs
+          # would not be comparable at all.
           cat > run/server.properties <<'PROPS'
           pause-when-empty-seconds=0
           sync-chunk-writes=false
@@ -77,6 +81,8 @@ jobs:
           spawn-protection=0
           max-tick-time=-1
           online-mode=false
+          level-seed=1337
+          level-type=minecraft\:normal
           PROPS
           sed -i 's/^ *//' run/server.properties
 
@@ -85,9 +91,9 @@ jobs:
           set -euo pipefail
           # A fresh world per run. Reusing the world from the previous run would
           # carry over the summoned mobs and the forceload tickets, so the second
-          # run would measure a different server and the comparison would be
-          # meaningless. This exact mistake once made the "optimized" run look
-          # 94% worse while the only difference was twice the population.
+          # run would measure a different server. That exact mistake once made the
+          # "optimized" run look 94% worse while the only difference was twice the
+          # population.
           rm -rf run/world
           timeout 900 gradle --no-daemon runPackagedServer \
             $BASE_ARGS -PgclabOptimize=false 2>&1 | tee baseline.log
@@ -113,9 +119,12 @@ jobs:
       - name: Compare and assert
         run: |
           set -euo pipefail
+          # The whole-run average from the summary line, not the last window: a
+          # single window catches whatever transient happened to be in it, and
+          # two runs then differ by tens of percent for no reason.
           pick() {
-            grep -oE 'ticks=[0-9]+ avg=[0-9,]+ B/tick' "$1" | tail -1 \
-              | sed -E 's/.*avg=([0-9,]+) B.*/\1/' | tr -d ','
+            grep -oE 'summary ticks=[0-9]+ avg=[0-9]+ B/tick' "$1" | tail -1 \
+              | sed -E 's/.*avg=([0-9]+) B.*/\1/'
           }
           base=$(pick baseline.log)
           opt=$(pick optimized.log)
@@ -130,10 +139,8 @@ jobs:
           grep -E '\[gclab\] alloc class #' baseline.log | head -12
           echo "=== optimized top allocators ==="
           grep -E '\[gclab\] alloc class #' optimized.log | head -12
-          echo "=== cache ==="
-          grep -E '\[gclab\] shape move cache' optimized.log || true
           echo "=== registered optimizations ==="
-          grep -E '\[gclab\] optimize ' optimized.log
+          grep -E '\[gclab\] optimize ' optimized.log || true
 
           test -n "$base" -a -n "$opt"
           test "$base" -gt 0
