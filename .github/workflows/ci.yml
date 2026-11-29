@@ -32,6 +32,13 @@ jobs:
         run: gradle --no-daemon build -x test
       - name: Self test
         run: gradle --no-daemon selfTest
+      # The jar people actually install. Uploaded from the build job, so it is
+      # downloadable without digging through the server job's workspace.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gclab-jar
+          path: build/libs/gclab-*.jar
+          if-no-files-found: error
       - name: Allocation benchmark
         run: |
           gradle --no-daemon -q bench -PgclabBudget=0 | tee bench.txt
@@ -187,6 +194,9 @@ jobs:
           grep -E '\[gclab\] shape (move|create) cache' baseline.log optimized.log || true
           echo "=== call counters ==="
           grep -E '\[gclab\] calls ' optimized.log || true
+          echo "=== tick time and gc ==="
+          grep -E '\[gclab\] summary ' baseline.log optimized.log || true
+
           echo "=== baseline top callpaths ==="
           grep -E '\[gclab\] alloc callpath #' baseline.log | head -10
           echo "=== optimized top callpaths ==="
@@ -217,6 +227,31 @@ jobs:
               print("improvement below 1%: not accepted as an optimization")
               sys.exit(1)
           print(f"accepted: {drop:.2f}% less allocation")
+          PY
+
+          # Bytes per tick is the target, but a player feels the tail. The summary
+          # line carries p50/p99/max tick time and the GC pause totals for exactly
+          # the ticks that were counted, so the two runs stay comparable. A p99 that
+          # got clearly worse is a regression even if average allocation fell.
+          python3 - baseline.log optimized.log <<'PY'
+          import re, sys
+          def grab(path):
+              text = open(path, encoding='utf8', errors='replace').read()
+              m = re.search(r'ticktime n=\d+ p50=([\d.]+)ms p99=([\d.]+)ms max=([\d.]+)ms '
+                            r'gc_pauses=(\d+) gc_total=([\d.]+)ms gc_max=([\d.]+)ms', text)
+              if not m:
+                  print(f"{path}: no tick time summary"); sys.exit(1)
+              return dict(p50=float(m.group(1)), p99=float(m.group(2)), mx=float(m.group(3)),
+                          pauses=int(m.group(4)), gct=float(m.group(5)), gcm=float(m.group(6)))
+          b = grab(sys.argv[1])
+          o = grab(sys.argv[2])
+          for name, d in (('baseline', b), ('optimized', o)):
+              print(f"{name}: p50={d['p50']:.2f}ms p99={d['p99']:.2f}ms max={d['mx']:.2f}ms "
+                    f"gc_pauses={d['pauses']} gc_total={d['gct']:.1f}ms gc_max={d['gcm']:.2f}ms")
+          if o['p99'] > b['p99'] * 1.25:
+              print("optimized p99 tick time regressed by more than 25%")
+              sys.exit(1)
+          print(f"p99 change: {(o['p99'] - b['p99']) / b['p99'] * 100:+.2f}%")
           PY
 
       - uses: actions/upload-artifact@v4
