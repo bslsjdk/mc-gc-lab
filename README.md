@@ -35,15 +35,17 @@ numbers per cache, and the two attempts that were rejected with reasons.
 Grab the jar from [Releases](https://github.com/bslsjdk/mc-gc-lab/releases), drop it
 into `mods/`, done. Minecraft 26.3 / NeoForge 26.3.0.115 / Java 25.
 
-The optimizations are **off by default** so the same jar can measure a server
-untouched and then optimized. Turn them on with:
+The optimizations are **on by default** — drop the jar in and they work. To turn
+them off, for an A/B on your own server:
 
 ```
--Dgclab.optimize=true
+-Dgclab.optimize=false
 ```
 
 Works on dedicated servers, single-player worlds and clients alike — it is a
-server-side tick patch and touches nothing in rendering.
+server-side tick patch and touches nothing in rendering. Every cache is per thread
+and bounded, so a client's render thread and a server's chunk workers each get their
+own small table and never share state.
 
 ## What is in here
 
