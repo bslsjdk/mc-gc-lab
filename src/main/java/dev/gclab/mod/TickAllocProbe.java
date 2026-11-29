@@ -6,6 +6,7 @@ import dev.gclab.core.Opt;
 import dev.gclab.core.Phases;
 import dev.gclab.core.ShapeCreateCache;
 import dev.gclab.core.ShapeMoveCache;
+import dev.gclab.core.TickTimes;
 import java.util.Locale;
 import net.minecraft.server.MinecraftServer;
 import net.neoforged.neoforge.common.NeoForge;
@@ -28,6 +29,11 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
  * more than the tick window, and printing a negative remainder would look like a
  * finding instead of measurement noise.
  *
+ * <p>Bytes per tick is not the number a player feels, so the probe also records the
+ * wall time of every measured tick and every GC pause that lands inside it. A run
+ * that allocates 26% less and pauses for a shorter p99 is a real improvement; a run
+ * that allocates less and still stutters is not, and the report says which happened.
+ *
  * <p>A warmup window is skipped before accounting starts. Chunk generation,
  * lighting and the first passes over freshly summoned mobs are one-off costs; if
  * they land inside the measured window, the average of a short run is dominated by
@@ -44,6 +50,7 @@ public final class TickAllocProbe {
     private static final int REPORT_EVERY = Integer.getInteger("gclab.reportTicks", 200);
 
     private static long tickStart = -1;
+    private static long tickStartNanos = -1;
     private static long windowBytes;
     private static long windowTicks;
     private static long peakBytes;
@@ -75,6 +82,7 @@ public final class TickAllocProbe {
         startedAt = System.currentTimeMillis();
         warm = warmupTicks <= 0;
         Phases.setActive(true);
+        TickTimes.install();
         Opt.report();
 
         NeoForge.EVENT_BUS.addListener(ServerTickEvent.Pre.class, e -> beginTick());
@@ -128,19 +136,23 @@ public final class TickAllocProbe {
 
     private static void beginTick() {
         tickStart = Alloc.bytes();
+        tickStartNanos = System.nanoTime();
     }
 
     private static void endTick() {
         if (tickStart < 0) return;
         long now = Alloc.bytes();
         long tickBytes = now - tickStart;
+        long tickNanos = System.nanoTime() - tickStartNanos;
         tickStart = -1;
+        tickStartNanos = -1;
 
         if (!warm) {
             if (--warmupTicks <= 0) {
                 warm = true;
                 // Start the profile at the same boundary the accounting starts, so
                 // class ranking and phase numbers describe the same window.
+                TickTimes.reset();
                 AllocProfile.start();
                 System.out.println("[gclab] warmup finished, measuring starts now");
             }
@@ -152,6 +164,7 @@ public final class TickAllocProbe {
         totalBytes += tickBytes;
         totalTicks++;
         if (tickBytes > peakBytes) peakBytes = tickBytes;
+        TickTimes.record(tickNanos);
 
         if (windowTicks >= REPORT_EVERY) {
             report();
@@ -182,14 +195,16 @@ public final class TickAllocProbe {
                         + "(network, saves, server bookkeeping)%n",
                 level, outside, avg == 0 ? 0 : (outside * 100) / avg);
 
+        TickTimes.reportWindow();
+
         windowBytes = 0;
         windowTicks = 0;
     }
 
     public static synchronized String summary() {
         if (totalTicks == 0) return "no ticks recorded";
-        return String.format(Locale.ROOT, "ticks=%d avg=%d B/tick peak=%d B total=%d B %s",
+        return String.format(Locale.ROOT, "ticks=%d avg=%d B/tick peak=%d B total=%d B %s %s",
                 totalTicks, totalBytes / totalTicks, peakBytes, totalBytes,
-                Phases.summaryLine(totalTicks));
+                Phases.summaryLine(totalTicks), TickTimes.summaryLine());
     }
 }
