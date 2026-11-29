@@ -125,7 +125,7 @@ jobs:
           grep -qE '\[gclab\] phase unattributed avg=-?[0-9]+ B/tick share=-?[0-9]+%' server.log
 
           # The run must end by itself, not by the shell timeout.
-          grep -q '\[gclab\] stopAfterTicks=' server.log
+          grep -q '\[gclab\] stopping server:' server.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
