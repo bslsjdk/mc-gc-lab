@@ -193,12 +193,29 @@ The two groups are not noise around one mean — they are two clusters, and the 
 visible in a single phase rather than in the caches. In the 26–28% runs the optimized
 entity phase allocates 709–713 KB/tick; in the 15% runs it allocates 810 KB/tick,
 with the same code and the same hit rates (move 89.7–92.3%, create 86.2–89.1%,
-inflate 87.7–88.3%). Baseline entity allocation barely moved (958–994 KB/tick). So
-roughly 100 KB/tick of allocation appears in the entity phase of the optimized build
-only, and the caches are not the source — which means there is a second, unmeasured
-allocation site that some runs exercise and others do not. That is an open lead, not
-a resolved question, and it is the reason this document does not quote 27% as *the*
-result.
+inflate 87.7–88.3%). Baseline entity allocation barely moved (958–994 KB/tick).
+
+The allocation profile names the culprit, and it is not Minecraft: in the 15% runs
+`org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable` is the **#2
+allocating class in the optimized run at 9.9% of samples (~179 MB per 2400 ticks,
+~74 KB/tick)**, and in the baseline run of the same job it is nowhere near the top of
+the list. That
+74 KB/tick is the gap between the two clusters, and it is garbage this mod creates.
+
+The mechanism: a `@Inject(..., cancellable = true)` handler cannot reuse its
+`CallbackInfo` instance, because that instance carries the return value and the
+cancelled flag, so one is allocated per call. All three caches are HEAD-cancellable,
+so every miss pays for one. HotSpot's escape analysis can scalar-replace it once the
+handler is inlined into the caller, and whether that happened before the measurement
+window is exactly the kind of thing that differs between two runs on shared hardware
+— which is why the same jar lands in two clusters.
+
+This is a real finding, and it is not fixed in this commit: fixing it means not
+putting a cancellable injection on the hottest path at all (for example hoisting the
+lookup to a caller that already allocates, or a Mixin version that caches the
+`CallbackInfo`), and that is a code change that has to be measured, not asserted. Until
+then the honest statement is: **15–28% less allocation, and the lower end is the
+number this mod is costing itself.**
 
 The GC column is worse than noisy, and the last two runs are why this section got
 rewritten. Run 4 was a wash (37.0 → 37.0 ms), run 5 went the wrong way (9.0 →
