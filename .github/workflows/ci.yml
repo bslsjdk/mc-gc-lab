@@ -37,7 +37,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: gclab-jar
-          path: build/libs/gclab-*.jar
+          path: |
+            build/libs/gclab-*.jar
+            !build/libs/*-sources.jar
           if-no-files-found: error
       - name: Allocation benchmark
         run: |
