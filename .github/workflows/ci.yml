@@ -51,7 +51,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.2.0'
-      - name: Dedicated server with the packaged jar
+      - name: Dedicated server under real load
         run: |
           set -euo pipefail
           gradle --no-daemon build -x test
@@ -60,35 +60,51 @@ jobs:
           jar=$(find build/libs -maxdepth 1 -name 'gclab-*.jar' ! -name '*-sources.jar' -print -quit)
           test -n "$jar"
           cp "$jar" run/mods/
-          timeout 900 gradle --no-daemon runPackagedServer --stacktrace -PgclabStopTicks=600 2>&1 | tee server.log
+          timeout 900 gradle --no-daemon runPackagedServer --stacktrace \
+            -PgclabStopTicks=1200 -PgclabAutotest=true 2>&1 | tee server.log
 
-          echo "=== hook attach report ==="
+          echo "=== hooks ==="
           grep -E '\[gclab\] (hook attached|phase hooks attached)' server.log || true
-
           grep -q '\[gclab\] tick allocation probe active' server.log
-          grep -q '\[gclab\] phase hooks attached: 4/4' server.log
+          grep -q '\[gclab\] phase hooks attached: 3/3' server.log
           if grep -q 'hook not attached' server.log; then
-            echo "a phase hook failed to apply; the phase split is incomplete"
+            echo "a phase hook failed to apply; the split is incomplete"
             exit 1
           fi
 
-          echo "=== phase report ==="
-          grep -E '\[gclab\] phase ' server.log | tail -8
+          echo "=== autotest ==="
+          grep -q '\[gclab\] autotest: load issued' server.log
 
-          # The whole-tick number is real vanilla allocation; zero means the probe broke.
-          avg=$(grep -oE 'ticks=[0-9]+ avg=[0-9,]+ B/tick' server.log | tail -1)
-          bytes=$(echo "$avg" | sed -E 's/.*avg=([0-9,]+) B.*/\1/' | tr -d ',')
+          echo "=== phases ==="
+          grep -E '\[gclab\] phase ' server.log | tail -12
+
+          # The whole-tick number is real vanilla allocation.
+          bytes=$(grep -oE 'ticks=[0-9]+ avg=[0-9,]+ B/tick' server.log | tail -1 \
+                  | sed -E 's/.*avg=([0-9,]+) B.*/\1/' | tr -d ',')
           echo "whole tick: ${bytes} B/tick"
           test "${bytes:-0}" -gt 0
 
-          # Chunk generation must be observed, otherwise the world is static and the
-          # phase split proves nothing.
-          cbytes=$(grep -oE 'phase chunk_gen avg=[0-9]+ B/tick' server.log | tail -1 | sed -E 's/.*avg=([0-9]+) B.*/\1/')
-          echo "chunk_gen: ${cbytes} B/tick"
+          # Under load the entity phase must be observed. Zero calls means the
+          # load was never created, so the measurement would be meaningless.
+          ecalls=$(grep -oE 'phase entity avg=[0-9]+ B/tick peak=[0-9]+ B share=[0-9]+% calls=[0-9]+' server.log \
+                   | tail -1 | sed -E 's/.*calls=([0-9]+)/\1/')
+          echo "entity calls: ${ecalls:-0}"
+          test "${ecalls:-0}" -gt 0
+
+          # Block entity / random tick work must be observed too.
+          bcalls=$(grep -oE 'phase block_entity avg=[0-9]+ B/tick peak=[0-9]+ B share=[0-9]+% calls=[0-9]+' server.log \
+                   | tail -1 | sed -E 's/.*calls=([0-9]+)/\1/')
+          echo "block_entity calls: ${bcalls:-0}"
+          test "${bcalls:-0}" -gt 0
+
+          # Chunk generation must be observed.
+          cbytes=$(grep -oE 'phase chunk_gen avg=[0-9]+ B/tick' server.log | tail -1 \
+                   | sed -E 's/.*avg=([0-9]+) B.*/\1/')
+          echo "chunk_gen: ${cbytes:-0} B/tick"
           test "${cbytes:-0}" -gt 0
 
-          # Phase shares must be reported, so the split is readable at a glance.
-          grep -qE 'phase chunk_gen avg=[0-9]+ B/tick peak=[0-9]+ B share=[0-9]+%' server.log
+          # The remainder must be reported, not silently dropped.
+          grep -qE '\[gclab\] phase unattributed avg=-?[0-9]+ B/tick share=-?[0-9]+%' server.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
