@@ -100,6 +100,7 @@ public final class TickAllocProbe {
         if (windowTicks > 0) report();
         System.out.println("[gclab] stopping server: " + why + " after " + totalTicks + " ticks");
         System.out.println("[gclab] summary " + summary());
+        AllocProfile.stopAndReport();
         System.out.println("[gclab] stopped");
         server.halt(false);
     }
