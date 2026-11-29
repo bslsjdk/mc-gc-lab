@@ -16,22 +16,26 @@ import net.minecraft.world.phys.AABB;
  * — it just makes entities stand in the wrong place, and a superflat world would
  * never notice because every block there is a full cube.
  *
- * <p>So this prints, for every loaded entity, the block it occupies and whether it
- * thinks it is on the ground. Both are integers. Two runs of the same world with the
- * same seed, the same tick count and the same entity order must produce the same
- * list; if a cache changed a collision result, an entity ends up in a different
- * block and the lists diverge. Real terrain — stairs, slabs, fences, water, caves —
- * is what makes that divergence likely, which is why the parity job runs on a normal
- * world instead of superflat.
+ * <p>So this prints, for every loaded entity, the block it occupies, whether it
+ * thinks it is on the ground, and its bounding box to the millimetre. Two runs of the
+ * same world with the same seed, the same tick count and the same load must produce
+ * the same list; if a cache changed a collision result, an entity ends up in a
+ * different block and the lists diverge. Real terrain — stairs, slabs, fences, water,
+ * caves — is what makes that divergence likely, which is why the parity job builds an
+ * obstacle field instead of using superflat.
  *
- * <p>Sorted by UUID so chunk iteration order cannot make two identical runs look
- * different.
+ * <p><b>The UUID is deliberately not printed.</b> {@code /summon} mints a random
+ * UUID per entity, so it differs between two otherwise identical runs, and an earlier
+ * version of this class sorted by it — which made the two lists differ in every line
+ * and reported a parity failure that was purely an artefact of the fingerprint. The
+ * rows are sorted by their own content instead, which is stable and also puts any
+ * real difference next to the line it disagrees with.
  */
 public final class WorldFingerprint {
 
     private WorldFingerprint() {}
 
-    /** One line per entity, sorted, plus a checksum line. */
+    /** One line per entity, sorted by content, plus a count and checksum line. */
     public static void dump(Iterable<ServerLevel> levels) {
         List<String> rows = new ArrayList<>();
         long sum = 0;
@@ -42,8 +46,8 @@ public final class WorldFingerprint {
                 BlockPos p = e.blockPosition();
                 AABB box = e.getBoundingBox();
                 String row = String.format(Locale.ROOT,
-                        "%s %s %d %d %d onGround=%s box=%.3f,%.3f,%.3f,%.3f,%.3f,%.3f",
-                        e.getUUID(), e.getType().toShortString(),
+                        "%s %d %d %d onGround=%s box=%.3f,%.3f,%.3f,%.3f,%.3f,%.3f",
+                        e.getType().toShortString(),
                         p.getX(), p.getY(), p.getZ(), e.onGround(),
                         box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ);
                 rows.add(row);
