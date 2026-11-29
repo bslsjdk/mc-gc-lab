@@ -19,7 +19,8 @@ public final class Opt {
     /** Names of optimizations that are compiled in. Keep this honest. */
     private static final String[] REGISTERED = {
         "voxelshape-move-cache",
-        "shape-create-cache"
+        "shape-create-cache",
+        "aabb-inflate-cache"
     };
 
     private Opt() {}
