@@ -9,8 +9,8 @@ import java.util.Locale;
  * subtraction and an array store. Reporting allocates, but reporting happens
  * after the tick has been accounted, so it cannot pollute the number it prints.
  *
- * <p>Nesting is handled with a depth counter, because entity ticks can nest
- * (a passenger ticking inside a vehicle). Only the outermost call is measured,
+ * <p>Nesting is handled with a depth counter, because entity ticks nest (a
+ * passenger ticking inside a vehicle). Only the outermost call is measured,
  * otherwise an inner exit would close the window too early and the outer
  * subtraction would double count.
  */
@@ -19,10 +19,9 @@ public final class Phases {
     public static final int ENTITY = 0;
     public static final int BLOCK_ENTITY = 1;
     public static final int CHUNK_GEN = 2;
-    public static final int NETWORK_FLUSH = 3;
-    public static final int COUNT = 4;
+    public static final int COUNT = 3;
 
-    public static final String[] NAMES = {"entity", "block_entity", "chunk_gen", "network_flush"};
+    public static final String[] NAMES = {"entity", "block_entity", "chunk_gen"};
 
     private static final long[] mark = new long[COUNT];
     private static final long[] acc = new long[COUNT];
@@ -76,9 +75,16 @@ public final class Phases {
         if (delta > peak[phase]) peak[phase] = delta;
     }
 
-    /** Prints one line per phase and resets the window counters. */
-    public static void printWindow(long ticks, long wholeTickBytes) {
-        if (ticks <= 0) return;
+    /**
+     * Prints one line per phase and resets the window counters.
+     *
+     * @return total bytes attributed to the hooked phases in this window, so the
+     *         caller can report the unattributed remainder honestly instead of
+     *         pretending every byte has a label
+     */
+    public static long printWindow(long ticks, long wholeTickBytes) {
+        if (ticks <= 0) return 0;
+        long attributed = 0;
         for (int i = 0; i < COUNT; i++) {
             long avg = acc[i] / ticks;
             long share = wholeTickBytes == 0 ? 0 : (acc[i] * 100) / wholeTickBytes;
@@ -86,10 +92,12 @@ public final class Phases {
             System.out.printf(Locale.ROOT,
                     "[gclab] phase %s avg=%d B/tick peak=%d B share=%d%% calls=%d%s%n",
                     NAMES[i], avg, peak[i], share, calls[i], note);
+            attributed += acc[i];
             acc[i] = 0;
             peak[i] = 0;
             calls[i] = 0;
         }
+        return attributed;
     }
 
     public static String summaryLine(long ticks) {
