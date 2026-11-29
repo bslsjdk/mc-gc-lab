@@ -191,6 +191,52 @@ The last run also verified the shipped default: the optimizations are **on** unl
 into `mods/`. CI opts the baseline out explicitly and asserts every cache stayed
 cold, which is the check that keeps the A/B honest.
 
+## Correctness, not just speed
+
+An allocation A/B proves a cache is fast. It proves nothing about whether the cache
+is **right**, and a superflat world cannot even tell: every block there is a full
+cube, so a memo returning the wrong shape would still leave everything in the same
+place.
+
+So there is a second job, `parity`, on the same jar. It builds an obstacle field of
+genuine non-cube collision shapes — stairs, smooth slabs, fences, cobble walls,
+chests, cauldrons, hoppers, composters, water, scaffolding — summons the same mobs
+onto it, and compares a fingerprint of the collision world between the baseline run
+and the optimized run. **3174 probes, 745 of them returning collisions, and the two
+runs are byte-identical**, while the optimized run's caches served 2.5M `move`,
+354k `create` and 685k `inflate` lookups. Run `46313738905`.
+
+Getting that test right took two failed attempts, both worth recording because both
+looked like a mod bug and were a test bug:
+
+### The fingerprint that compared the wrong thing
+
+The first version printed each entity's block, ground state and bounding box, sorted
+by UUID. It failed with every line differing. Two reasons:
+
+- `/summon` mints a **random UUID** per entity, so the sort key differed between runs
+  and the two lists were in different orders;
+- mob AI draws from a **per-entity random source**, so two identical worlds produce
+  genuinely different wandering. The positions were *supposed* to differ.
+
+A test that fails on correct code is worse than no test: it trains you to ignore it.
+The fix was to stop fingerprinting the things that are allowed to vary and fingerprint
+the thing the caches actually touch — the collision query itself. For a deterministic
+grid of boxes it prints the collision count and whether the box is free. No UUIDs, no
+AI, no randomness: a pure function of block states, computed through exactly the path
+the three memos serve.
+
+### The world that was not static
+
+Random ticks were still on in terrain mode, so grass could spread and change a block
+state between the two runs. Collision results would then differ for a reason that has
+nothing to do with the mod. Terrain mode now sets `randomTickSpeed 0`; the allocation
+measurement keeps it at 20, because there it is real work worth measuring.
+
+The job also refuses to pass on a vacuous result: it requires the fingerprint to
+contain solid blocks and at least one probe that returned a collision. A fingerprint
+of 3174 empty cells would diff clean and prove nothing.
+
 ## Rejected, and why
 
 ### `voxelshape-move-cache`, first attempt — reported as inert, actually broken
