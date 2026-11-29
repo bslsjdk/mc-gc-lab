@@ -1,0 +1,65 @@
+name: gc-lab
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: gc-lab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.2.0'
+      - name: Build
+        run: gradle --no-daemon build -x test
+      - name: Self test
+        run: gradle --no-daemon selfTest
+      - name: Allocation benchmark
+        run: |
+          gradle --no-daemon -q bench -PgclabBudget=0 | tee bench.txt
+          grep -q 'BENCH_RESULT=PASS' bench.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-report
+          path: bench.txt
+          if-no-files-found: ignore
+
+  server-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.2.0'
+      - name: Dedicated server with the packaged jar
+        run: |
+          timeout 900 gradle --no-daemon packagedServer --stacktrace 2>&1 | tee server.log
+          grep -q 'gclab' server.log
+          grep -qE 'BENCH_RESULT=(PASS|FAIL)' server.log || true
+          if grep -q 'BENCH_RESULT=FAIL' server.log; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: server-log
+          path: server.log
+          if-no-files-found: ignore
