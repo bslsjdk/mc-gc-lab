@@ -7,7 +7,8 @@
     "EntityTickMixin",
     "BlockEntityTickMixin",
     "ServerChunkCacheTickMixin",
-    "ServerLevelTickMixin"
+    "ServerLevelTickMixin",
+    "VoxelShapeMoveMixin"
   ],
   "injectors": {
     "defaultRequire": 1
