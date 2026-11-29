@@ -29,6 +29,11 @@ neoForge {
             systemProperty 'gclab.iters', findProperty('gclabIters') ?: '400'
             systemProperty 'gclab.autotest', findProperty('gclabAutotest') ?: 'false'
             systemProperty 'gclab.profile', findProperty('gclabProfile') ?: 'false'
+            // NeoForge loads the mod as an automatic module, so it does not read
+            // jdk.jfr on its own. Without this the profiler is silently
+            // unreachable and the run would claim "no hot spots".
+            jvmArgument '--add-modules=jdk.jfr'
+            jvmArgument '--add-reads=gclab=jdk.jfr'
         }
         configureEach { logLevel = org.slf4j.event.Level.INFO }
     }
