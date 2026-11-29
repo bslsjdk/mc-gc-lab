@@ -9,7 +9,8 @@
     "ServerChunkCacheTickMixin",
     "ServerLevelTickMixin",
     "ShapeCallCounterMixin",
-    "ShapesCreateCounterMixin"
+    "ShapesCreateCounterMixin",
+    "VoxelShapeMoveMixin"
   ],
   "injectors": {
     "defaultRequire": 1
