@@ -53,7 +53,7 @@ jobs:
           gradle-version: '9.2.0'
       - name: Dedicated server with the packaged jar
         run: |
-          timeout 900 gradle --no-daemon packagedServer --stacktrace 2>&1 | tee server.log
+          timeout 900 gradle --no-daemon runPackagedServer --stacktrace 2>&1 | tee server.log
           grep -q 'gclab' server.log
           grep -qE 'BENCH_RESULT=(PASS|FAIL)' server.log || true
           if grep -q 'BENCH_RESULT=FAIL' server.log; then exit 1; fi
