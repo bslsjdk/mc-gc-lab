@@ -29,19 +29,22 @@ import jdk.jfr.consumer.RecordingFile;
  * count is the part that cannot be inflated, so it drives the order and the
  * weight is printed next to it for context only.
  *
- * <p>Each sample also carries a stack trace, so the same pass reports the
- * allocation site: the first frame that is not a constructor, restricted to
- * game code. "AABB" alone is not actionable; "AABB from Entity.getBoundingBox"
- * is a specific method to look at.
+ * <p>Each sample also carries a stack trace, so the same pass reports three
+ * useful views: the allocated class, the allocation site (first frame in game
+ * code that is not a constructor), and the caller of that site. "AABB" is not
+ * actionable, "AABB from AABB.inflate called by Entity.checkInsideBlocks" is a
+ * specific method with a specific caller, which is what an optimization has to
+ * target.
  *
- * <p>Sampling starts after the load exists and stops right before the server
- * halts, so the profile describes the steady state and not world generation.
+ * <p>Sampling starts after the warmup window, at the same boundary the phase
+ * accounting starts, so the class ranking and the phase numbers describe the
+ * same steady state.
  */
 public final class AllocProfile {
 
     private static final int TOP = Integer.getInteger("gclab.profile.top", 25);
 
-    /** Prefixes that mean "not the game", skipped when looking for the site. */
+    /** Prefixes that mean "not the game", skipped when walking the stack. */
     private static final String[] FOREIGN = {
         "java.", "jdk.", "sun.", "javax.", "com.sun.",
         "org.spongepowered.", "net.neoforged.", "net.minecraftforge.",
@@ -97,6 +100,7 @@ public final class AllocProfile {
         Map<String, long[]> byClass = new HashMap<>();
         Map<String, long[]> bySite = new HashMap<>();
         Map<String, long[]> byClassSite = new HashMap<>();
+        Map<String, long[]> byCallPath = new HashMap<>();
         long total = 0;
         long samples = 0;
 
@@ -108,19 +112,17 @@ public final class AllocProfile {
                 long weight = ev.getLong("weight");
                 if (weight <= 0) continue;
 
-                long[] slot = byClass.computeIfAbsent(name, k -> new long[2]);
-                slot[0] += weight;
-                slot[1]++;
+                bump(byClass, name, weight);
 
-                String site = siteOf(ev.getStackTrace());
-                long[] s = bySite.computeIfAbsent(site, k -> new long[2]);
-                s[0] += weight;
-                s[1]++;
+                String[] frames = gameFrames(ev.getStackTrace());
+                String site = frames.length > 0 ? frames[0] : "outside game code";
+                String caller = frames.length > 1 ? frames[1] : "-";
 
-                String pair = name + " @ " + site;
-                long[] p = byClassSite.computeIfAbsent(pair, k -> new long[2]);
-                p[0] += weight;
-                p[1]++;
+                bump(bySite, site, weight);
+                bump(byClassSite, name + " @ " + site, weight);
+                // The two-frame path is the actionable one: it names the method
+                // that allocates and the method that made it do so.
+                bump(byCallPath, site + " <- " + caller, weight);
 
                 total += weight;
                 samples++;
@@ -142,6 +144,13 @@ public final class AllocProfile {
         printRanked("class", byClass, samples);
         printRanked("site", bySite, samples);
         printRanked("class site", byClassSite, samples);
+        printRanked("callpath", byCallPath, samples);
+    }
+
+    private static void bump(Map<String, long[]> map, String key, long weight) {
+        long[] slot = map.computeIfAbsent(key, k -> new long[2]);
+        slot[0] += weight;
+        slot[1]++;
     }
 
     private static void printRanked(String label, Map<String, long[]> map, long samples) {
@@ -160,22 +169,22 @@ public final class AllocProfile {
     }
 
     /**
-     * The allocation site: the first frame in game code that is not a
-     * constructor of the allocated class itself. Constructors only say "this
-     * object was created", the caller says why.
+     * Game-code frames of a stack trace, innermost first, with constructors
+     * removed: "this object was created" is not the reason it was created.
      */
-    private static String siteOf(RecordedStackTrace trace) {
-        if (trace == null) return "no stack";
-        List<RecordedFrame> frames = trace.getFrames();
-        for (RecordedFrame f : frames) {
+    private static String[] gameFrames(RecordedStackTrace trace) {
+        if (trace == null) return new String[0];
+        List<String> out = new ArrayList<>(4);
+        for (RecordedFrame f : trace.getFrames()) {
             String owner = f.getMethod().getType().getName();
             if (isForeign(owner)) continue;
             if (!(owner.startsWith("net.minecraft.") || owner.startsWith("dev.gclab."))) continue;
             String method = f.getMethod().getName();
             if ("<init>".equals(method) || "<clinit>".equals(method)) continue;
-            return shortName(owner) + "." + method;
+            out.add(shortName(owner) + "." + method);
+            if (out.size() == 2) break;
         }
-        return "outside game code";
+        return out.toArray(new String[0]);
     }
 
     private static boolean isForeign(String owner) {
