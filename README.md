@@ -15,20 +15,32 @@ smooth world and a 400 ms stall every few seconds.
 
 Measured on a real NeoForge dedicated server in CI — fresh superflat world, fixed
 seed, 2400 measured ticks per run, baseline and optimized in the same job. Three
-memo caches on the vanilla collision path:
+memo caches on the vanilla collision path, **four independent runs**:
 
-| metric | baseline | optimized | |
-| --- | --- | --- | --- |
-| allocation | 883,967 B/tick | 639,738 B/tick | **-27.63%** |
-| GC total pause | 54.0 ms | 12.0 ms | **-78%** |
-| GC max pause | 16.00 ms | 3.00 ms | **-81%** |
-| tick max | 19.15 ms | 8.62 ms | -55% |
-| tick p99 | 4.85 ms | 5.53 ms | +14% |
+| run | baseline B/tick | optimized B/tick | drop | p99 |
+| --- | --- | --- | --- | --- |
+| 1 (2 caches) | 860,280 | 629,163 | 26.73% | +2.4% |
+| 2 (3 caches) | 883,967 | 639,738 | 27.63% | +14.0% |
+| 3 (3 caches, default on) | 869,043 | 643,608 | 25.94% | +13.6% |
+| 4 (same code as 3) | 844,124 | 718,488 | **14.88%** | +12.7% |
 
-The p99 got slightly worse and that is written down rather than hidden: the lookups
-cost a fixed amount on the hottest path, and the gain is in the GC tail, not in the
-median. See [OPTIMIZATIONS.md](OPTIMIZATIONS.md) for the method, the A/B gates, the
-numbers per cache, and the two attempts that were rejected with reasons.
+So the honest number is **15–28% less allocation**, not one flattering figure. Run 4
+used byte-identical optimization code and still dropped only 14.88%, which is the real
+width of this measurement on shared CI hardware.
+
+Two things are written down instead of hidden:
+
+- **p99 got slightly worse** in all four runs (+2.4% to +14%). The lookups cost a fixed
+  amount on the hottest path; the gain is in the tail, not the median.
+- **The GC pause numbers are not yet reliable.** Three runs showed total pause falling
+  by three quarters; run 4 showed it *rising* (9.0 → 50.0 ms) with identical code,
+  because a handful of young collections inside 2400 ticks is too small a sample. Do
+  not quote the -78% as a result — it was three-of-four, not a law.
+
+What held in every run is the direct count: bytes per tick falls, every cache above
+87% hit rate, every baseline cache cold. See
+[OPTIMIZATIONS.md](OPTIMIZATIONS.md) for the method, the A/B gates, per-cache numbers,
+the collision parity test, and the two attempts that were rejected with reasons.
 
 ## Install
 
