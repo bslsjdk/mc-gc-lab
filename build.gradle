@@ -26,6 +26,7 @@ neoForge {
             systemProperty 'gclab.ffm', findProperty('gclabFfm') ?: 'false'
             systemProperty 'gclab.warmup', findProperty('gclabWarmup') ?: '200'
             systemProperty 'gclab.iters', findProperty('gclabIters') ?: '400'
+            systemProperty 'gclab.autotest', findProperty('gclabAutotest') ?: 'false'
         }
         configureEach { logLevel = org.slf4j.event.Level.INFO }
     }
