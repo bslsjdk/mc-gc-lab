@@ -47,6 +47,42 @@ server-side tick patch and touches nothing in rendering. Every cache is per thre
 and bounded, so a client's render thread and a server's chunk workers each get their
 own small table and never share state.
 
+## Compatibility notes
+
+The three optimizations are **pure-function memos**, not behaviour changes:
+
+- each one keys on the exact input bits (six doubles of a box, or a shape identity
+  plus integer offset) and returns the value vanilla itself produced for that input
+- `VoxelShape` and `AABB` are immutable in vanilla, so returning a shared instance is
+  the same value, not shared mutable state
+- every cache is per thread and bounded; there is no cross-thread sharing and no
+  unbounded growth
+
+Per-thread footprint, worst case:
+
+| cache | slots | bytes/thread |
+| --- | --- | --- |
+| `ShapeMoveCache` | 8192 | ~190 KB |
+| `ShapeCreateCache` | 4096 | ~230 KB |
+| `AabbInflateCache` | 4096 | ~265 KB |
+
+A dedicated server only ever pays this on its main tick thread plus any chunk worker
+that actually calls into collision code. On a client the same applies to the render
+and worker threads, so budget roughly 0.7 MB per thread that touches collisions —
+adjustable down with `-Dgclab.cache.shapeMoveBits=12` etc. if a low-memory device
+needs it.
+
+`require` policy is deliberate and differs by purpose:
+
+- measurement hooks (`EntityTickMixin`, `ServerChunkCacheTickMixin`, ...) use
+  `require = 0`, so a version mismatch costs you a number, not a crash
+- `VoxelShapeMoveMixin` uses `require = 1`, because it is the optimization with the
+  largest measured win and a silent no-op would let the log claim an improvement
+  that no code produced
+
+Everything is server-side tick code. Nothing touches rendering, and nothing is
+required on the client for a server to benefit.
+
 ## What is in here
 
 | Package | Purpose |
