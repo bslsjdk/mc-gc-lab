@@ -19,12 +19,16 @@ import jdk.jfr.consumer.RecordingFile;
  * <p>The phase counters say where in the tick the garbage is produced. They do
  * not say which class is being allocated, and guessing at that is how "optimized"
  * mods end up shaving a hot spot that was never hot. JFR's
- * {@code jdk.ObjectAllocationSample} answers it directly: every sample carries an
- * estimated weight in bytes, so summing weights per class gives the real ranking.
+ * {@code jdk.ObjectAllocationSample} answers it directly.
  *
- * <p>Sampling starts after the load has been created and stops right before the
- * server halts, so the profile describes the steady state and costs the measured
- * window almost nothing (500 samples per second, out-of-thread aggregation).
+ * <p>Ranking is by sample count, not by estimated weight. JFR extrapolates a
+ * weight per sample and a single unlucky sample can claim tens of gigabytes,
+ * which would put class loading at 81% and hide the real hot spots. Sample count
+ * is the part that cannot be inflated, so it drives the order and the weight is
+ * printed alongside for context.
+ *
+ * <p>Sampling starts after the load exists and stops right before the server
+ * halts, so the profile describes the steady state.
  */
 public final class AllocProfile {
 
@@ -95,24 +99,26 @@ public final class AllocProfile {
             return;
         }
 
-        if (total == 0) {
+        if (samples == 0) {
             System.out.println("[gclab] allocation profile empty");
             return;
         }
 
         List<Map.Entry<String, long[]>> ranked = new ArrayList<>(byClass.entrySet());
-        ranked.sort((a, b) -> Long.compare(b.getValue()[0], a.getValue()[0]));
+        ranked.sort((a, b) -> Long.compare(b.getValue()[1], a.getValue()[1]));
 
         System.out.printf(Locale.ROOT,
-                "[gclab] alloc profile samples=%d estimated=%d B%n", samples, total);
+                "[gclab] alloc profile samples=%d estimated=%d B ranked by sample count%n",
+                samples, total);
         int n = 0;
         for (Map.Entry<String, long[]> e : ranked) {
             if (++n > TOP) break;
+            long count = e.getValue()[1];
             long bytes = e.getValue()[0];
-            long share = bytes * 1000 / total;
+            long share = count * 1000 / samples;
             System.out.printf(Locale.ROOT,
-                    "[gclab] alloc class #%d %s %d B %.1f%% samples=%d%n",
-                    n, e.getKey(), bytes, share / 10.0, e.getValue()[1]);
+                    "[gclab] alloc class #%d %s samples=%d %.1f%% est=%d B%n",
+                    n, e.getKey(), count, share / 10.0, bytes);
         }
     }
 }
