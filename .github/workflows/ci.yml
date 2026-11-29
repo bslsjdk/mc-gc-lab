@@ -108,6 +108,7 @@ jobs:
           if grep -q 'hook not attached' baseline.log; then
             echo "a phase hook failed to apply"; exit 1
           fi
+          grep -q '\[gclab\] optimize flag=false' baseline.log
           grep -q '\[gclab\] autotest: load issued' baseline.log
           grep -q '\[gclab\] warmup finished, measuring starts now' baseline.log
           grep -q '\[gclab\] stopping server:' baseline.log
@@ -121,11 +122,32 @@ jobs:
           timeout 1500 gradle --no-daemon runPackagedServer \
             $BASE_ARGS -PgclabOptimize=true 2>&1 | tee optimized.log
           grep -q '\[gclab\] phase hooks attached: 4/4' optimized.log
+          grep -q '\[gclab\] optimize flag=true' optimized.log
+          grep -q '\[gclab\] optimize registered: voxelshape-move-cache' optimized.log
           grep -q '\[gclab\] autotest: load issued' optimized.log
           grep -q '\[gclab\] warmup finished, measuring starts now' optimized.log
           grep -q '\[gclab\] stopping server:' optimized.log
           grep -qE '\[gclab\] alloc profile samples=[1-9][0-9]*' optimized.log
           grep -q '\[gclab\] alloc site #1' optimized.log
+          # The cache must actually have matched. A cache with zero hits would
+          # "optimize" nothing while still looking like a registered feature.
+          grep -qE '\[gclab\] shape move cache hits=[1-9][0-9]* ' optimized.log
+          # And it must be applied by the mixin, not just compiled in: an
+          # unattached optimization leaves no hits and no drop, which is exactly
+          # the silent failure this assertion catches.
+          python3 - optimized.log <<'PY'
+          import re, sys
+          text = open(sys.argv[1], encoding='utf8', errors='replace').read()
+          m = re.search(r'shape move cache hits=(\d+) misses=(\d+) hitRate=([\d.]+)%', text)
+          if not m:
+              print("no shape move cache report: the mixin never ran")
+              sys.exit(1)
+          hits, misses, rate = int(m.group(1)), int(m.group(2)), float(m.group(3))
+          print(f"cache hits={hits} misses={misses} hitRate={rate}%")
+          if hits == 0:
+              print("cache never hit: the optimization is inert")
+              sys.exit(1)
+          PY
 
       - name: Compare and assert
         run: |
@@ -155,14 +177,16 @@ jobs:
           grep -E '\[gclab\] (phase |split )' baseline.log | tail -7
           echo "=== optimized phases ==="
           grep -E '\[gclab\] (phase |split )' optimized.log | tail -7
-          echo "=== baseline top alloc classes ==="
-          grep -E '\[gclab\] alloc class #' baseline.log | head -12
           echo "=== baseline top alloc sites ==="
-          grep -E '\[gclab\] alloc site #' baseline.log | head -15
-          echo "=== baseline top class@site ==="
-          grep -E '\[gclab\] alloc class site #' baseline.log | head -15
+          grep -E '\[gclab\] alloc site #' baseline.log | head -12
           echo "=== optimized top alloc sites ==="
-          grep -E '\[gclab\] alloc site #' optimized.log | head -15
+          grep -E '\[gclab\] alloc site #' optimized.log | head -12
+          echo "=== baseline top callpaths ==="
+          grep -E '\[gclab\] alloc callpath #' baseline.log | head -10
+          echo "=== optimized top callpaths ==="
+          grep -E '\[gclab\] alloc callpath #' optimized.log | head -10
+          echo "=== cache ==="
+          grep -E '\[gclab\] shape move cache' baseline.log optimized.log || true
           echo "=== registered optimizations ==="
           grep -E '\[gclab\] optimize ' optimized.log || true
 
