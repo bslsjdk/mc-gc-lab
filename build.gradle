@@ -29,6 +29,10 @@ neoForge {
             // runs differ by tens of percent.
             systemProperty 'gclab.warmupTicks', findProperty('gclabWarmupTicks') ?: '400'
             systemProperty 'gclab.autotest.ground', findProperty('gclabGround') ?: '-60'
+            // Terrain mode: build a field of non-cube collision shapes so the
+            // parity job exercises stairs, slabs, fences, walls and fluids instead
+            // of a world made entirely of full cubes.
+            systemProperty 'gclab.autotest.terrain', findProperty('gclabTerrain') ?: 'false'
             systemProperty 'gclab.autotest.entities', findProperty('gclabEntities') ?: '200'
             systemProperty 'gclab.autotest.radius', findProperty('gclabRadius') ?: '6'
             systemProperty 'gclab.ffm', findProperty('gclabFfm') ?: 'false'
