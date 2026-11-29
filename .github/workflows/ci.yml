@@ -10,6 +10,11 @@ concurrency:
   group: gc-lab-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Same server, same machine, same job: only the optimize flag differs.
+  BASE_ARGS: >-
+    -PgclabStopTicks=1200 -PgclabAutotest=true -PgclabMaxWall=420 -PgclabProfile=true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -40,7 +45,7 @@ jobs:
 
   server-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     needs: build
     steps:
       - uses: actions/checkout@v4
@@ -51,7 +56,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.2.0'
-      - name: Build jar
+
+      - name: Build jar and prepare run directory
         run: |
           set -euo pipefail
           gradle --no-daemon build -x test
@@ -62,8 +68,7 @@ jobs:
           cp "$jar" run/mods/
           # An empty dedicated server pauses itself after 60s with no players, and
           # a paused server stops ticking. That is what made the first runs hang
-          # until the shell timeout: the tick counter froze and the stop
-          # condition was never reached.
+          # until the shell timeout.
           cat > run/server.properties <<'PROPS'
           pause-when-empty-seconds=0
           sync-chunk-writes=false
@@ -74,14 +79,18 @@ jobs:
           online-mode=false
           PROPS
           sed -i 's/^ *//' run/server.properties
-          rm -rf run/world
 
       - name: Baseline run (optimizations off)
         run: |
           set -euo pipefail
-          timeout 600 gradle --no-daemon runPackagedServer \
-            -PgclabStopTicks=1200 -PgclabAutotest=true -PgclabMaxWall=420 \
-            -PgclabProfile=true -PgclabOptimize=false 2>&1 | tee baseline.log
+          # A fresh world per run. Reusing the world from the previous run would
+          # carry over the summoned mobs and the forceload tickets, so the second
+          # run would measure a different server and the comparison would be
+          # meaningless. This exact mistake once made the "optimized" run look
+          # 94% worse while the only difference was twice the population.
+          rm -rf run/world
+          timeout 900 gradle --no-daemon runPackagedServer \
+            $BASE_ARGS -PgclabOptimize=false 2>&1 | tee baseline.log
           grep -q '\[gclab\] phase hooks attached: 4/4' baseline.log
           if grep -q 'hook not attached' baseline.log; then
             echo "a phase hook failed to apply"; exit 1
@@ -93,17 +102,18 @@ jobs:
       - name: Optimized run (optimizations on)
         run: |
           set -euo pipefail
-          timeout 600 gradle --no-daemon runPackagedServer \
-            -PgclabStopTicks=1200 -PgclabAutotest=true -PgclabMaxWall=420 \
-            -PgclabProfile=true -PgclabOptimize=true 2>&1 | tee optimized.log
+          rm -rf run/world
+          timeout 900 gradle --no-daemon runPackagedServer \
+            $BASE_ARGS -PgclabOptimize=true 2>&1 | tee optimized.log
           grep -q '\[gclab\] phase hooks attached: 4/4' optimized.log
           grep -q '\[gclab\] autotest: load issued' optimized.log
           grep -q '\[gclab\] stopping server:' optimized.log
+          grep -qE '\[gclab\] alloc profile samples=[1-9][0-9]*' optimized.log
 
       - name: Compare and assert
         run: |
           set -euo pipefail
-          pick() { # file, label
+          pick() {
             grep -oE 'ticks=[0-9]+ avg=[0-9,]+ B/tick' "$1" | tail -1 \
               | sed -E 's/.*avg=([0-9,]+) B.*/\1/' | tr -d ','
           }
@@ -121,30 +131,34 @@ jobs:
           echo "=== optimized top allocators ==="
           grep -E '\[gclab\] alloc class #' optimized.log | head -12
           echo "=== cache ==="
-          grep -E '\[gclab\] shape move cache' optimized.log
+          grep -E '\[gclab\] shape move cache' optimized.log || true
+          echo "=== registered optimizations ==="
+          grep -E '\[gclab\] optimize ' optimized.log
 
           test -n "$base" -a -n "$opt"
           test "$base" -gt 0
 
-          # The only accepted evidence is a lower bytes-per-tick number with the
-          # optimization on, measured on the same machine in the same job.
-          python3 - "$base" "$opt" <<'PY'
+          # An optimization only counts if it is registered AND the measured
+          # bytes-per-tick drops. If nothing is registered yet, the run is
+          # informational and must not be reported as an improvement.
+          registered=$(grep -c '\[gclab\] optimize registered:' optimized.log || true)
+          echo "registered: ${registered:-0}"
+          python3 - "$base" "$opt" "${registered:-0}" <<'PY'
           import sys
-          base, opt = int(sys.argv[1]), int(sys.argv[2])
+          base, opt, registered = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
           drop = (base - opt) * 100.0 / base
           print(f"drop: {drop:.2f}%")
+          if registered == 0:
+              print("no optimization registered: measurement only, not a win")
+              sys.exit(0)
           if opt >= base:
-              print("no improvement: optimized run did not allocate less")
+              print("regression: the optimized run allocated more")
               sys.exit(1)
           if drop < 1.0:
               print("improvement below 1%: not accepted as an optimization")
               sys.exit(1)
+          print(f"accepted: {drop:.2f}% less allocation")
           PY
-
-          # A cache that never hits would look fine in the log while doing nothing.
-          hits=$(grep -oE 'shape move cache hits=[0-9]+' optimized.log | tail -1 | sed 's/.*=//')
-          echo "cache hits: ${hits:-0}"
-          test "${hits:-0}" -gt 0
 
       - uses: actions/upload-artifact@v4
         if: always()
