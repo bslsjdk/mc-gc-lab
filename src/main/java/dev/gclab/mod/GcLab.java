@@ -76,7 +76,11 @@ public final class GcLab {
                 + " terrain=" + terrain);
         run(server, "forceload add -" + radius * 16 + " -" + radius * 16
                 + " " + radius * 16 + " " + radius * 16);
-        run(server, "gamerule randomTickSpeed 20");
+        // Random ticks must stay off in terrain mode: grass spreading and flowers
+        // growing would change block states differently between two runs, and the
+        // parity job compares collision results between runs. In the allocation
+        // measurement they stay on, because they are real work worth measuring.
+        run(server, "gamerule randomTickSpeed " + (terrain ? 0 : 20));
         run(server, "gamerule doMobSpawning false");
         run(server, "gamerule doDaylightCycle false");
         run(server, "gamerule doFireTick false");
