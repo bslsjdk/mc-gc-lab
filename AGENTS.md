@@ -43,5 +43,5 @@ Pick items in order. Each item ends with a commit that keeps CI green.
 
 - `gradle selfTest` prints `SELFTEST=PASS`
 - `gradle bench` prints `BENCH_RESULT=PASS` with `alloc_ratio=0.0000`
-- `gradle packagedServer` starts and prints `[gclab] tick allocation probe active`
+- `gradle runPackagedServer` starts and prints `[gclab] tick allocation probe active`
 - CI green on the branch
