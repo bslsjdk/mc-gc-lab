@@ -350,11 +350,22 @@ jobs:
           set -euo pipefail
           grep '\[gclab\] fp ' parity-baseline.log | sed 's/.*\[gclab\] fp //' > fp-base.txt
           grep '\[gclab\] fp ' parity-optimized.log | sed 's/.*\[gclab\] fp //' > fp-opt.txt
-          echo "baseline entities:  $(wc -l < fp-base.txt)"
-          echo "optimized entities: $(wc -l < fp-opt.txt)"
+          echo "baseline probes:  $(wc -l < fp-base.txt)"
+          echo "optimized probes: $(wc -l < fp-opt.txt)"
           grep '\[gclab\] fpcount ' parity-baseline.log
           grep '\[gclab\] fpcount ' parity-optimized.log
           test -s fp-base.txt
+
+          # A fingerprint that only ever says "0 collisions everywhere" would pass
+          # the diff and prove nothing, so require the obstacle field to actually be
+          # in the data.
+          if ! grep -q 'solid=true' fp-base.txt; then
+            echo "fingerprint saw no solid blocks: the world was not built"; exit 1
+          fi
+          if ! grep -qE 'hits=[1-9]' fp-base.txt; then
+            echo "no probe returned a collision: the query path was not exercised"; exit 1
+          fi
+          echo "probes with collisions: $(grep -cE 'hits=[1-9]' fp-base.txt)"
 
           # The optimized run must have served every cache, otherwise this job
           # proves nothing about the optimized path.
@@ -377,9 +388,9 @@ jobs:
           PY
 
           if diff -u fp-base.txt fp-opt.txt > fp.diff; then
-            echo "PARITY OK: $(wc -l < fp-base.txt) entities identical in block, ground state and bounding box"
+            echo "PARITY OK: $(wc -l < fp-base.txt) collision queries identical in count, solidity and freedom"
           else
-            echo "PARITY FAILED: the optimized run put something somewhere else"
+            echo "PARITY FAILED: the optimized run answered a collision query differently"
             head -40 fp.diff
             exit 1
           fi
