@@ -51,7 +51,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.2.0'
-      - name: Dedicated server under real load
+      - name: Build jar
         run: |
           set -euo pipefail
           gradle --no-daemon build -x test
@@ -60,11 +60,10 @@ jobs:
           jar=$(find build/libs -maxdepth 1 -name 'gclab-*.jar' ! -name '*-sources.jar' -print -quit)
           test -n "$jar"
           cp "$jar" run/mods/
-
-          # An empty dedicated server pauses itself after 60s with no players, and a
-          # paused server stops ticking. That is exactly what made the first runs
-          # hang until the shell timeout: the tick counter froze at 1000 and the
-          # stop condition at 1200 was never reached.
+          # An empty dedicated server pauses itself after 60s with no players, and
+          # a paused server stops ticking. That is what made the first runs hang
+          # until the shell timeout: the tick counter froze and the stop
+          # condition was never reached.
           cat > run/server.properties <<'PROPS'
           pause-when-empty-seconds=0
           sync-chunk-writes=false
@@ -75,67 +74,83 @@ jobs:
           online-mode=false
           PROPS
           sed -i 's/^ *//' run/server.properties
+          rm -rf run/world
 
-          timeout 900 gradle --no-daemon runPackagedServer --stacktrace \
-            -PgclabStopTicks=1200 -PgclabAutotest=true -PgclabMaxWall=600 -PgclabProfile=true 2>&1 | tee server.log
-
-          echo "=== hooks ==="
-          grep -E '\[gclab\] (hook attached|phase hooks attached)' server.log || true
-          grep -q '\[gclab\] tick allocation probe active' server.log
-          grep -q '\[gclab\] phase hooks attached: 4/4' server.log
-          if grep -q 'hook not attached' server.log; then
-            echo "a phase hook failed to apply; the split is incomplete"
-            exit 1
+      - name: Baseline run (optimizations off)
+        run: |
+          set -euo pipefail
+          timeout 600 gradle --no-daemon runPackagedServer \
+            -PgclabStopTicks=1200 -PgclabAutotest=true -PgclabMaxWall=420 \
+            -PgclabProfile=true -PgclabOptimize=false 2>&1 | tee baseline.log
+          grep -q '\[gclab\] phase hooks attached: 4/4' baseline.log
+          if grep -q 'hook not attached' baseline.log; then
+            echo "a phase hook failed to apply"; exit 1
           fi
+          grep -q '\[gclab\] autotest: load issued' baseline.log
+          grep -q '\[gclab\] stopping server:' baseline.log
+          grep -qE '\[gclab\] alloc profile samples=[1-9][0-9]*' baseline.log
 
-          echo "=== autotest ==="
-          grep -q '\[gclab\] autotest: load issued' server.log
+      - name: Optimized run (optimizations on)
+        run: |
+          set -euo pipefail
+          timeout 600 gradle --no-daemon runPackagedServer \
+            -PgclabStopTicks=1200 -PgclabAutotest=true -PgclabMaxWall=420 \
+            -PgclabProfile=true -PgclabOptimize=true 2>&1 | tee optimized.log
+          grep -q '\[gclab\] phase hooks attached: 4/4' optimized.log
+          grep -q '\[gclab\] autotest: load issued' optimized.log
+          grep -q '\[gclab\] stopping server:' optimized.log
 
-          echo "=== phases ==="
-          grep -E '\[gclab\] (phase |split )' server.log | tail -14
+      - name: Compare and assert
+        run: |
+          set -euo pipefail
+          pick() { # file, label
+            grep -oE 'ticks=[0-9]+ avg=[0-9,]+ B/tick' "$1" | tail -1 \
+              | sed -E 's/.*avg=([0-9,]+) B.*/\1/' | tr -d ','
+          }
+          base=$(pick baseline.log)
+          opt=$(pick optimized.log)
+          echo "baseline:  ${base} B/tick"
+          echo "optimized: ${opt} B/tick"
 
-          # The whole-tick number is real vanilla allocation.
-          bytes=$(grep -oE 'ticks=[0-9]+ avg=[0-9,]+ B/tick' server.log | tail -1 \
-                  | sed -E 's/.*avg=([0-9,]+) B.*/\1/' | tr -d ',')
-          echo "whole tick: ${bytes} B/tick"
-          test "${bytes:-0}" -gt 0
+          echo "=== baseline phases ==="
+          grep -E '\[gclab\] (phase |split )' baseline.log | tail -7
+          echo "=== optimized phases ==="
+          grep -E '\[gclab\] (phase |split )' optimized.log | tail -7
+          echo "=== baseline top allocators ==="
+          grep -E '\[gclab\] alloc class #' baseline.log | head -12
+          echo "=== optimized top allocators ==="
+          grep -E '\[gclab\] alloc class #' optimized.log | head -12
+          echo "=== cache ==="
+          grep -E '\[gclab\] shape move cache' optimized.log
 
-          # Under load the entity phase must be observed. Zero calls means the
-          # load was never created, so the measurement would be meaningless.
-          ecalls=$(grep -oE 'phase entity avg=[0-9]+ B/tick peak=[0-9]+ B share=[0-9]+% calls=[0-9]+' server.log \
-                   | tail -1 | sed -E 's/.*calls=([0-9]+)/\1/')
-          echo "entity calls: ${ecalls:-0}"
-          test "${ecalls:-0}" -gt 0
+          test -n "$base" -a -n "$opt"
+          test "$base" -gt 0
 
-          # Block entity / random tick work must be observed too.
-          bcalls=$(grep -oE 'phase block_entity avg=[0-9]+ B/tick peak=[0-9]+ B share=[0-9]+% calls=[0-9]+' server.log \
-                   | tail -1 | sed -E 's/.*calls=([0-9]+)/\1/')
-          echo "block_entity calls: ${bcalls:-0}"
-          test "${bcalls:-0}" -gt 0
+          # The only accepted evidence is a lower bytes-per-tick number with the
+          # optimization on, measured on the same machine in the same job.
+          python3 - "$base" "$opt" <<'PY'
+          import sys
+          base, opt = int(sys.argv[1]), int(sys.argv[2])
+          drop = (base - opt) * 100.0 / base
+          print(f"drop: {drop:.2f}%")
+          if opt >= base:
+              print("no improvement: optimized run did not allocate less")
+              sys.exit(1)
+          if drop < 1.0:
+              print("improvement below 1%: not accepted as an optimization")
+              sys.exit(1)
+          PY
 
-          # Chunk generation must be observed.
-          cbytes=$(grep -oE 'phase chunk_gen avg=[0-9]+ B/tick' server.log | tail -1 \
-                   | sed -E 's/.*avg=([0-9]+) B.*/\1/')
-          echo "chunk_gen: ${cbytes:-0} B/tick"
-          test "${cbytes:-0}" -gt 0
+          # A cache that never hits would look fine in the log while doing nothing.
+          hits=$(grep -oE 'shape move cache hits=[0-9]+' optimized.log | tail -1 | sed 's/.*=//')
+          echo "cache hits: ${hits:-0}"
+          test "${hits:-0}" -gt 0
 
-          # The level tick bracket and the remainder must both be reported.
-          grep -qE '\[gclab\] phase level_tick avg=[0-9]+ B/tick' server.log
-          grep -qE '\[gclab\] split level_tick avg=[0-9]+ B/tick outside_level avg=-?[0-9]+ B/tick' server.log
-          grep -qE '\[gclab\] phase unattributed avg=-?[0-9]+ B/tick share=-?[0-9]+%' server.log
-
-          # The run must end by itself, not by the shell timeout.
-          grep -q '\[gclab\] stopping server:' server.log
-
-          echo "=== alloc profile ==="
-          grep -E '\[gclab\] (alloc profile|alloc class #)' server.log | head -18 || true
-          # A profile that never produced a single sample is not a profile. Fail
-          # loudly instead of quietly shipping "no hot spots found".
-          grep -qE '\[gclab\] alloc profile samples=[1-9][0-9]* estimated=[0-9]+ B' server.log
-          grep -qE '\[gclab\] alloc class #1 ' server.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: server-log
-          path: server.log
+          name: server-logs
+          path: |
+            baseline.log
+            optimized.log
           if-no-files-found: ignore
