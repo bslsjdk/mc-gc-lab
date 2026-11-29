@@ -6,7 +6,8 @@
   "mixins": [
     "EntityTickMixin",
     "BlockEntityTickMixin",
-    "ServerChunkCacheTickMixin"
+    "ServerChunkCacheTickMixin",
+    "ServerLevelTickMixin"
   ],
   "injectors": {
     "defaultRequire": 1
