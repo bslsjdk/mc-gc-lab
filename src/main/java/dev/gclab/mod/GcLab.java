@@ -26,6 +26,15 @@ import net.neoforged.neoforge.event.server.ServerStartedEvent;
  * spawning is disabled. Same seed plus same population means the entity tick
  * count of two runs matches, which is the precondition for believing any
  * percentage.
+ *
+ * <p>Superflat is the right world for measuring allocation and the wrong world for
+ * proving correctness: every block there is a full cube, so a shape cache that
+ * returned a wrong shape would still land entities in the right block. With
+ * {@code -Dgclab.autotest.terrain=true} the load instead builds a field of mixed
+ * collision shapes — stairs, slabs, fences, walls, water — and summons the mobs
+ * onto it, so their pathing actually exercises the non-cube code paths. That mode
+ * exists for the parity job, which compares a full world fingerprint between the
+ * baseline and the optimized run and requires it to be identical.
  */
 @Mod(GcLab.MOD_ID)
 public final class GcLab {
@@ -61,8 +70,10 @@ public final class GcLab {
         // Superflat surface sits at y=-61, so feet at -60 is a standing spawn:
         // no fall, no lava, no cave, nothing that can quietly remove an entity.
         double ground = Double.parseDouble(System.getProperty("gclab.autotest.ground", "-60"));
+        boolean terrain = Boolean.getBoolean("gclab.autotest.terrain");
 
-        System.out.println("[gclab] autotest: forceload radius=" + radius + " entities=" + entities);
+        System.out.println("[gclab] autotest: forceload radius=" + radius + " entities=" + entities
+                + " terrain=" + terrain);
         run(server, "forceload add -" + radius * 16 + " -" + radius * 16
                 + " " + radius * 16 + " " + radius * 16);
         run(server, "gamerule randomTickSpeed 20");
@@ -72,6 +83,10 @@ public final class GcLab {
         run(server, "gamerule mobGriefing false");
         run(server, "time set midnight");
         run(server, "weather clear");
+
+        if (terrain) {
+            buildObstacleField(server, (int) ground);
+        }
 
         for (int i = 0; i < entities; i++) {
             double x = (i % 20) * 2.5 - 25;
@@ -84,6 +99,41 @@ public final class GcLab {
         // The allocation profile is started by TickAllocProbe after a warmup, so
         // it describes the steady state instead of chunk generation and the
         // summon burst.
+    }
+
+    /**
+     * Lays out one row of each collision shape vanilla actually has, in a ring
+     * around the summon area. Mob pathing walks into these and asks for exactly the
+     * non-cube {@code VoxelShape}s a full-block world never produces.
+     *
+     * <p>All commands are absolute and deterministic: same seed, same field, every
+     * run.
+     */
+    private static void buildObstacleField(MinecraftServer server, int ground) {
+        int y = ground;
+        // A solid base so nothing falls through the world.
+        run(server, "fill -34 " + (y - 1) + " -34 34 " + (y - 1) + " 34 minecraft:stone");
+        // Rings of single-shape rows at increasing distance, so mobs cross them
+        // while pathing rather than standing still on one block.
+        String[] shapes = {
+            "minecraft:oak_stairs", "minecraft:smooth_stone_slab", "minecraft:oak_fence",
+            "minecraft:cobblestone_wall", "minecraft:chest", "minecraft:cauldron",
+            "minecraft:hopper", "minecraft:composter"
+        };
+        for (int r = 0; r < shapes.length; r++) {
+            int d = 10 + r * 3;
+            String block = shapes[r];
+            // Four sides of a square ring, one block tall.
+            run(server, "fill -" + d + " " + y + " -" + d + " " + d + " " + y + " -" + d + " " + block);
+            run(server, "fill -" + d + " " + y + " " + d + " " + d + " " + y + " " + d + " " + block);
+            run(server, "fill -" + d + " " + y + " -" + d + " -" + d + " " + y + " " + d + " " + block);
+            run(server, "fill " + d + " " + y + " -" + d + " " + d + " " + y + " " + d + " " + block);
+        }
+        // A pool: fluid collision is a different shape again.
+        run(server, "fill -4 " + y + " 14 4 " + y + " 20 minecraft:water");
+        // Scaffolding and a ladder exercise climbable shapes with a non-full box.
+        run(server, "fill -16 " + y + " -2 -16 " + (y + 3) + " -2 minecraft:scaffolding");
+        System.out.println("[gclab] autotest: obstacle field built at y=" + y);
     }
 
     private static void run(MinecraftServer server, String command) {
