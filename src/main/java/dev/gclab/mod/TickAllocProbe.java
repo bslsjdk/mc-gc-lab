@@ -3,6 +3,7 @@ package dev.gclab.mod;
 import dev.gclab.core.Alloc;
 import dev.gclab.core.Opt;
 import dev.gclab.core.Phases;
+import dev.gclab.core.ShapeMoveCache;
 import java.util.Locale;
 import net.minecraft.server.MinecraftServer;
 import net.neoforged.neoforge.common.NeoForge;
@@ -113,6 +114,9 @@ public final class TickAllocProbe {
         if (windowTicks > 0) report();
         System.out.println("[gclab] stopping server: " + why + " after " + totalTicks + " ticks");
         System.out.println("[gclab] summary " + summary());
+        // Only meaningful when the optimization ran; CI asserts a non-zero hit
+        // count so a cache that silently never matches cannot pass as a win.
+        ShapeMoveCache.report();
         AllocProfile.stopAndReport();
         System.out.println("[gclab] stopped");
         server.halt(false);
