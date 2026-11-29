@@ -4,6 +4,7 @@ import dev.gclab.core.Alloc;
 import dev.gclab.core.Counters;
 import dev.gclab.core.Opt;
 import dev.gclab.core.Phases;
+import dev.gclab.core.AabbInflateCache;
 import dev.gclab.core.ShapeCreateCache;
 import dev.gclab.core.ShapeMoveCache;
 import dev.gclab.core.TickTimes;
@@ -128,6 +129,7 @@ public final class TickAllocProbe {
         System.out.println("[gclab] summary " + summary());
         ShapeMoveCache.report();
         ShapeCreateCache.report();
+        AabbInflateCache.report();
         Counters.report();
         AllocProfile.stopAndReport();
         System.out.println("[gclab] stopped");
