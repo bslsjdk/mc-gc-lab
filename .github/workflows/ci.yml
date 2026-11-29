@@ -131,8 +131,13 @@ jobs:
           python3 - baseline.log <<'PY'
           import re, sys
           text = open(sys.argv[1], encoding='utf8', errors='replace').read()
-          for name in ('move', 'create'):
-              m = re.search(rf'shape {name} cache hits=(\d+) misses=(\d+)', text)
+          patterns = {
+              'move': r'shape move cache hits=(\d+) misses=(\d+)',
+              'create': r'shape create cache hits=(\d+) misses=(\d+)',
+              'inflate': r'aabb inflate cache hits=(\d+) misses=(\d+)',
+          }
+          for name, pat in patterns.items():
+              m = re.search(pat, text)
               if not m:
                   print(f"no {name} cache report"); sys.exit(1)
               if int(m.group(1)) or int(m.group(2)):
@@ -150,6 +155,7 @@ jobs:
           grep -q '\[gclab\] optimize flag=true' optimized.log
           grep -q '\[gclab\] optimize registered: voxelshape-move-cache' optimized.log
           grep -q '\[gclab\] optimize registered: shape-create-cache' optimized.log
+          grep -q '\[gclab\] optimize registered: aabb-inflate-cache' optimized.log
           grep -q '\[gclab\] autotest: load issued' optimized.log
           grep -q '\[gclab\] warmup finished, measuring starts now' optimized.log
           grep -q '\[gclab\] stopping server:' optimized.log
@@ -159,9 +165,13 @@ jobs:
           python3 - optimized.log <<'PY'
           import re, sys
           text = open(sys.argv[1], encoding='utf8', errors='replace').read()
-          floors = {'move': 100000, 'create': 10000}
-          for name, floor in floors.items():
-              m = re.search(rf'shape {name} cache hits=(\d+) misses=(\d+) hitRate=([\d.]+)%', text)
+          floors = {
+              'move': (r'shape move cache hits=(\d+) misses=(\d+) hitRate=([\d.]+)%', 100000),
+              'create': (r'shape create cache hits=(\d+) misses=(\d+) hitRate=([\d.]+)%', 10000),
+              'inflate': (r'aabb inflate cache hits=(\d+) misses=(\d+) hitRate=([\d.]+)%', 10000),
+          }
+          for name, (pat, floor) in floors.items():
+              m = re.search(pat, text)
               if not m:
                   print(f"no {name} cache report: the mixin never ran"); sys.exit(1)
               hits, misses, rate = int(m.group(1)), int(m.group(2)), float(m.group(3))
@@ -193,7 +203,7 @@ jobs:
           echo "=== optimized phases ==="
           grep -E '\[gclab\] (phase |split )' optimized.log | tail -7
           echo "=== caches ==="
-          grep -E '\[gclab\] shape (move|create) cache' baseline.log optimized.log || true
+          grep -E '\[gclab\] (shape (move|create)|aabb inflate) cache' baseline.log optimized.log || true
           echo "=== call counters ==="
           grep -E '\[gclab\] calls ' optimized.log || true
           echo "=== tick time and gc ==="
