@@ -13,8 +13,14 @@ import net.neoforged.neoforge.event.server.ServerStartedEvent;
  * <p>An empty server has nothing to tick, so entity and block entity phases read
  * zero calls and the measurement says nothing. With {@code -Dgclab.autotest=true}
  * the mod drives real load through the vanilla command system: force-loads a
- * region, raises the random tick speed and summons entities. That way the phase
- * split is measured against actual vanilla work, not against an idle server.
+ * region, raises the random tick speed and summons persistent mobs. That way the
+ * phase split is measured against actual vanilla work, not against an idle
+ * server.
+ *
+ * <p>Two details keep the numbers meaningful: the time is pinned to midnight
+ * because zombies summoned at noon burn to death and the entity phase would
+ * silently shrink mid-run, and mob spawning stays off so the population does not
+ * drift away from the count the run started with.
  */
 @Mod(GcLab.MOD_ID)
 public final class GcLab {
@@ -35,12 +41,12 @@ public final class GcLab {
             }
         }
 
+        MinecraftServer server = event.getServer();
         if (Boolean.getBoolean("gclab.autotest")) {
-            MinecraftServer server = event.getServer();
             server.execute(() -> driveLoad(server));
         }
 
-        TickAllocProbe.install();
+        TickAllocProbe.install(server);
     }
 
     /** Issues vanilla commands so the server actually has entities and loaded chunks. */
@@ -53,8 +59,10 @@ public final class GcLab {
                 + " " + radius * 16 + " " + radius * 16);
         run(server, "gamerule randomTickSpeed 20");
         run(server, "gamerule doMobSpawning false");
-        run(server, "gamerule doDaylightCycle true");
-        run(server, "time set day");
+        run(server, "gamerule doDaylightCycle false");
+        run(server, "gamerule doFireTick false");
+        run(server, "time set midnight");
+        run(server, "weather clear");
 
         for (int i = 0; i < entities; i++) {
             double x = (i % 20) * 2.5 - 25;
