@@ -274,3 +274,124 @@ jobs:
             baseline.log
             optimized.log
           if-no-files-found: ignore
+
+  # The allocation A/B proves the caches are fast. It does not prove they are
+  # right, and a superflat world cannot even tell: every block there is a full
+  # cube, so a memo that returned the wrong shape would still leave every entity
+  # in the same block. This job builds a field of non-cube collision shapes
+  # (stairs, slabs, fences, walls, chests, cauldrons, hoppers, water, scaffolding)
+  # and requires the world fingerprint of the baseline and the optimized run to be
+  # byte-identical: same entity, same block, same onGround, same bounding box to
+  # the millimetre.
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.2.0'
+
+      - name: Prepare world
+        run: |
+          set -euo pipefail
+          mkdir -p run/mods
+          cat > run/server.properties <<'PROPS'
+          pause-when-empty-seconds=0
+          sync-chunk-writes=false
+          view-distance=6
+          simulation-distance=6
+          spawn-protection=0
+          max-tick-time=-1
+          online-mode=false
+          level-seed=1337
+          level-type=minecraft\:flat
+          generate-structures=false
+          difficulty=normal
+          PROPS
+          sed -i 's/^ *//' run/server.properties
+
+      - name: Baseline fingerprint
+        run: |
+          set -euo pipefail
+          gradle --no-daemon build -x test
+          rm -f run/mods/*.jar
+          jar=$(find build/libs -maxdepth 1 -name 'gclab-*.jar' ! -name '*-sources.jar' -print -quit)
+          test -n "$jar"
+          cp "$jar" run/mods/
+          rm -rf run/world
+          timeout 1200 gradle --no-daemon runPackagedServer \
+            -PgclabStopTicks=800 -PgclabWarmupTicks=200 -PgclabAutotest=true \
+            -PgclabMaxWall=600 -PgclabProfile=false -PgclabGround=-60 \
+            -PgclabTerrain=true -PgclabFingerprint=true \
+            -PgclabOptimize=false 2>&1 | tee parity-baseline.log
+          grep -q '\[gclab\] autotest: obstacle field built' parity-baseline.log
+          grep -q '\[gclab\] fpcount ' parity-baseline.log
+          grep -c '\[gclab\] fp ' parity-baseline.log
+
+      - name: Optimized fingerprint
+        run: |
+          set -euo pipefail
+          rm -rf run/world
+          timeout 1200 gradle --no-daemon runPackagedServer \
+            -PgclabStopTicks=800 -PgclabWarmupTicks=200 -PgclabAutotest=true \
+            -PgclabMaxWall=600 -PgclabProfile=false -PgclabGround=-60 \
+            -PgclabTerrain=true -PgclabFingerprint=true \
+            -PgclabOptimize=true 2>&1 | tee parity-optimized.log
+          grep -q '\[gclab\] fpcount ' parity-optimized.log
+
+      - name: Compare fingerprints
+        run: |
+          set -euo pipefail
+          grep '\[gclab\] fp ' parity-baseline.log | sed 's/.*\[gclab\] fp //' > fp-base.txt
+          grep '\[gclab\] fp ' parity-optimized.log | sed 's/.*\[gclab\] fp //' > fp-opt.txt
+          echo "baseline entities:  $(wc -l < fp-base.txt)"
+          echo "optimized entities: $(wc -l < fp-opt.txt)"
+          grep '\[gclab\] fpcount ' parity-baseline.log
+          grep '\[gclab\] fpcount ' parity-optimized.log
+          test -s fp-base.txt
+
+          # The optimized run must have served every cache, otherwise this job
+          # proves nothing about the optimized path.
+          python3 - parity-optimized.log <<'PY'
+          import re, sys
+          text = open('parity-optimized.log', encoding='utf8', errors='replace').read()
+          pats = {
+              'move': r'shape move cache hits=(\d+)',
+              'create': r'shape create cache hits=(\d+)',
+              'inflate': r'aabb inflate cache hits=(\d+)',
+          }
+          for name, pat in pats.items():
+              m = re.search(pat, text)
+              if not m:
+                  print(f"{name}: no cache report"); sys.exit(1)
+              hits = int(m.group(1))
+              print(f"{name} hits={hits}")
+              if hits < 1000:
+                  print(f"{name}: cache barely served, parity would be vacuous"); sys.exit(1)
+          PY
+
+          if diff -u fp-base.txt fp-opt.txt > fp.diff; then
+            echo "PARITY OK: $(wc -l < fp-base.txt) entities identical in block, ground state and bounding box"
+          else
+            echo "PARITY FAILED: the optimized run put something somewhere else"
+            head -40 fp.diff
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: parity-logs
+          path: |
+            parity-baseline.log
+            parity-optimized.log
+            fp-base.txt
+            fp-opt.txt
+            fp.diff
+          if-no-files-found: ignore
