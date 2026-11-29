@@ -71,6 +71,10 @@ public final class GcLab {
                     + " {PersistenceRequired:1b,NoAI:0b}");
         }
         System.out.println("[gclab] autotest: load issued");
+
+        // Start sampling only once the load exists, so the profile describes the
+        // steady state instead of the one-off summon burst.
+        AllocProfile.start();
     }
 
     private static void run(MinecraftServer server, String command) {
