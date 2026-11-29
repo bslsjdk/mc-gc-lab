@@ -2,6 +2,7 @@ package dev.gclab.mod;
 
 import dev.gclab.core.Alloc;
 import dev.gclab.core.Phases;
+import dev.gclab.core.ShapeMoveCache;
 import java.util.Locale;
 import net.minecraft.server.MinecraftServer;
 import net.neoforged.neoforge.common.NeoForge;
@@ -101,6 +102,7 @@ public final class TickAllocProbe {
         System.out.println("[gclab] stopping server: " + why + " after " + totalTicks + " ticks");
         System.out.println("[gclab] summary " + summary());
         AllocProfile.stopAndReport();
+        ShapeMoveCache.report();
         System.out.println("[gclab] stopped");
         server.halt(false);
     }
