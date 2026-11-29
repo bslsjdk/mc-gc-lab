@@ -77,7 +77,8 @@ public final class AllocProfile {
 
         try {
             Class<?> rfClass = Class.forName("jdk.jfr.consumer.RecordingFile");
-            Object rf = rfClass.getConstructor(Path.class).invoke(file);
+            java.lang.reflect.Constructor rfCtor = rfClass.getConstructor(Path.class);
+            Object rf = rfCtor.newInstance(file);
             var hasMore = rfClass.getMethod("hasMoreEvents");
             var readEvent = rfClass.getMethod("readEvent");
             var evClass = Class.forName("jdk.jfr.consumer.RecordedEvent");
