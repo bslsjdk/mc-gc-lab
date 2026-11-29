@@ -10,7 +10,8 @@
     "ServerLevelTickMixin",
     "ShapeCallCounterMixin",
     "ShapesCreateCounterMixin",
-    "VoxelShapeMoveMixin"
+    "VoxelShapeMoveMixin",
+    "AabbInflateMixin"
   ],
   "injectors": {
     "defaultRequire": 1
