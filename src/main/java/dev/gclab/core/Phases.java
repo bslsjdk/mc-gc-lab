@@ -97,8 +97,8 @@ public final class Phases {
         if (ticks <= 0) return 0;
         long attributed = 0;
         for (int i = 0; i < PRIMARY_COUNT; i++) {
-            printPhase(i, ticks, wholeTickBytes, "");
             attributed += acc[i];
+            printPhase(i, ticks, wholeTickBytes, "");
         }
         lastWindowLevel = acc[LEVEL] / ticks;
         // level_tick contains the phases above, so it is reported, not summed.
