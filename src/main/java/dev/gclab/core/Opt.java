@@ -9,7 +9,8 @@ package dev.gclab.core;
  *
  * <p>{@link #registered()} lists what is actually wired in. It exists so a log
  * cannot claim an improvement that no code produced: if the list is empty, the A/B
- * difference is noise, not optimization.
+ * difference is noise, not optimization. Each entry here has a measured A/B number
+ * behind it, recorded in OPTIMIZATIONS.md.
  */
 public final class Opt {
 
@@ -17,7 +18,8 @@ public final class Opt {
 
     /** Names of optimizations that are compiled in. Keep this honest. */
     private static final String[] REGISTERED = {
-        "voxelshape-move-cache"
+        "voxelshape-move-cache",
+        "shape-create-cache"
     };
 
     private Opt() {}
