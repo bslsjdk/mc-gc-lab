@@ -77,7 +77,7 @@ jobs:
           sed -i 's/^ *//' run/server.properties
 
           timeout 900 gradle --no-daemon runPackagedServer --stacktrace \
-            -PgclabStopTicks=1200 -PgclabAutotest=true -PgclabMaxWall=600 2>&1 | tee server.log
+            -PgclabStopTicks=1200 -PgclabAutotest=true -PgclabMaxWall=600 -PgclabProfile=true 2>&1 | tee server.log
 
           echo "=== hooks ==="
           grep -E '\[gclab\] (hook attached|phase hooks attached)' server.log || true
@@ -126,6 +126,13 @@ jobs:
 
           # The run must end by itself, not by the shell timeout.
           grep -q '\[gclab\] stopping server:' server.log
+
+          echo "=== alloc profile ==="
+          grep -E '\[gclab\] (alloc profile|alloc class #)' server.log | head -18 || true
+          # A profile that never produced a single sample is not a profile. Fail
+          # loudly instead of quietly shipping "no hot spots found".
+          grep -qE '\[gclab\] alloc profile samples=[1-9][0-9]* estimated=[0-9]+ B' server.log
+          grep -qE '\[gclab\] alloc class #1 ' server.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
