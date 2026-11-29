@@ -43,17 +43,24 @@ meaningless and it was reported as a failure, which is the correct outcome.
 
 ## Accepted
 
-### Current stack — 26.73% less allocation
+### Current stack — 27.63% less allocation, GC pause down 78%
 
-Both caches enabled, real server, run `46306283102`:
+All three caches enabled, real server, run `46309986740`:
 
 ```
-baseline:  860,280 B/tick   entity calls=40000
-optimized: 629,163 B/tick   entity calls=40000
-drop: 26.73%   population drift: 0.00% (40000 vs 40000)
-move   cache: hits=7,584,446 misses=781,611 hitRate=90.6%
-create cache: hits=989,925   misses=129,787 hitRate=88.4%
-baseline caches: hits=0 misses=0 for both   (the flag really was off)
+baseline:  883,967 B/tick   entity calls=40000
+optimized: 639,738 B/tick   entity calls=40000
+drop: 27.63%   population drift: 0.00% (40000 vs 40000)
+move    cache: hits=7,409,665 misses=852,276 hitRate=89.6%
+create  cache: hits=1,006,840 misses=112,924 hitRate=89.9%
+inflate cache: hits=1,993,019 misses=255,814 hitRate=88.6%
+baseline caches: hits=0 misses=0 for all three   (the flag really was off)
+```
+
+Two caches (move + create), run `46306283102`, measured 26.73% on their own:
+
+```
+baseline:  860,280 B/tick   optimized: 629,163 B/tick   drop: 26.73%
 ```
 
 ### `voxelshape-move-cache` — 6.81% less allocation on its own
@@ -111,36 +118,58 @@ Bytes per tick is what this project optimises; it is not what a player feels. So
 probe records the wall time of every measured tick and every GC pause inside it,
 for exactly the ticks whose allocation was counted.
 
-Run `46308206151`, both caches on, 2400 measured ticks each:
+Run `46309986740`, all three caches on, 2400 measured ticks each:
 
 ```
-                    baseline      optimized
-alloc B/tick        836,509       633,218      -24.30%
-tick p50            2.78 ms       3.11 ms
-tick p99            5.35 ms       5.48 ms      +2.4%  (gate is +25%)
-tick max            19.62 ms      20.62 ms
-GC pauses           3             4
-GC total pause      45.0 ms       22.0 ms      -51%
-GC max pause        15.00 ms      16.00 ms
+                    baseline      optimized     change
+alloc B/tick        883,967       639,738       -27.63%
+tick p50            2.84 ms       3.23 ms
+tick p99            4.85 ms       5.53 ms       +14.0%  (gate is +25%)
+tick max            19.15 ms      8.62 ms       -55%
+GC pauses           5             4
+GC total pause      54.0 ms       12.0 ms       -78%
+GC max pause        16.00 ms      3.00 ms       -81%
 ```
 
-The honest reading: the allocation drop is real and reproducible (24.30% here,
-26.73% in the earlier run — the spread is run-to-run noise on a shared CI runner),
-GC **total** pause time halves, and the tick-time tail does not improve. p99 moves
-by 0.13 ms, which is inside the noise of a 2400-tick sample, and the p99 gate at
-+25% exists only to catch a cache that turns a cheap allocation into an expensive
-lookup.
+The honest reading, because this is the part that is easy to oversell:
 
-That is worth saying plainly rather than dressing up: at 200 entities on superflat,
-the server is not GC-bound — three or four young collections in 2400 ticks, worst
-pause 16 ms. Removing a quarter of the garbage removes half the pause budget, but
-there was almost nothing to remove. The tail would matter on a real world with
+- **The GC numbers moved a lot.** Total pause time fell 78%, and the single worst
+  pause fell from 16 ms to 3 ms. That is the change a player would notice as a
+  stutter going away, and it is the first result in this project that is about
+  latency rather than throughput.
+- **p99 got slightly worse.** 4.85 → 5.53 ms, +14%. It passes the +25% gate, but it
+  is not an improvement and this document does not call it one. The most likely
+  cause is the cache probe itself: three hash-and-compare lookups on the hottest
+  collision path cost a fixed amount per call, and 2400 ticks is short enough that
+  CI runner noise is a real part of the difference too. The earlier two-cache run
+  showed +2.4% on the same metric, so the direction is consistent.
+- **Worst tick improved a lot** (19.15 → 8.62 ms) while p99 got a little worse. That
+  is consistent with the GC reading: the tail was dominated by a 16 ms collection,
+  and with less garbage the collection is 3 ms — but the median tick now pays for
+  the lookups.
+
+So: 27.63% less allocation, and 78% less time in GC, at the cost of a few hundred
+microseconds on the typical tick. That is a good trade for a server, and a bad one
+would be the reverse — which is why the p99 gate exists and why the numbers are
+written down together instead of only the flattering one.
+
+At 200 entities on superflat the server is not GC-bound: five young collections in
+2400 ticks, worst pause 16 ms. The tail would matter far more on a real world with
 thousands of entities and a small heap; this rig cannot prove that, and this
 document does not claim it.
 
-The gate is on p99 rather than on the average for that reason: an optimization that
-lowers average allocation while making the worst tick slower is a bad trade, and CI
-now fails it.
+### `aabb-inflate-cache` — the last 0.9 points, and the GC win
+
+`AABB#inflate(double)`, the top plain-object allocator left once both shape caches
+were on (5.5% of samples). Collision scanning inflates the same entity box by the
+same epsilon every tick, and each call builds a new immutable `AABB`.
+
+Key is the six coordinates of the receiver plus the amount, per thread, 4096
+direct-mapped slots. A hit rate of **88.6%** on 2.25M lookups per 2400 ticks.
+
+On its own the allocation gain over the two-cache stack is small (26.73% → 27.63%),
+because the site is only 5.5% of samples. The GC numbers are where it shows: this is
+the change that took the worst pause from 16 ms to 3 ms.
 
 ## Rejected, and why
 
@@ -174,11 +203,17 @@ for the next pass:
 
 | site | samples | note |
 | --- | --- | --- |
-| `CollisionGetter.findSupportingBlock` | 5.6% | called from `Entity.checkSupportingBlock`, was 3.7% before |
-| `AABB.inflate` | 5.1% | now the top plain-object allocator; produces a new AABB per call |
-| `BlockPos.atY` | 4.4% | from `Entity.getOnPos`, one immutable pos per tick |
-| `InsideBlockEffectApplier$StepBasedCollector.flushStep` | 4.2% | `Object[]` per step batch |
-| `CollisionGetter.lambda$getBlockCollisionsFromContext$0` | — | iterator lambda per collision scan |
+| `InsideBlockEffectApplier$StepBasedCollector.flushStep` | 5.6% | `Object[]` per step batch; now #1 |
+| `BlockPos.atY` | 4.2% | from `Entity.getOnPos`, one immutable pos per tick |
+| `CollisionGetter.findSupportingBlock` | 4.1% | called from `Entity.checkSupportingBlock` |
+| `VoxelShape.move` | 3.8% | the fractional-offset remainder the cache cannot serve |
+| `AABB.expandTowards` | 3.7% | pure function of box + vector, cacheable like inflate |
+| `CollisionGetter.lambda$getBlockCollisionsFromContext$0` | 3.2% | iterator lambda per collision scan |
+
+`AABB` is now 13.8% of samples by class, spread over `expandTowards`,
+`EntityDimensions.makeBoundingBox`, `AABB.ofSize`, `Entity.setDeltaMovement` and
+`Entity.oldPosition` — so the next step is another pure-function memo on the AABB
+family rather than another shape cache.
 
 `VoxelShape.move` and `Shapes.create` are gone from the top of the optimized
 profile, which is the point: the cache did not just move the samples elsewhere in
