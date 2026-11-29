@@ -4,6 +4,7 @@ import dev.gclab.core.Alloc;
 import dev.gclab.core.Counters;
 import dev.gclab.core.Opt;
 import dev.gclab.core.Phases;
+import dev.gclab.core.ShapeMoveCache;
 import java.util.Locale;
 import net.minecraft.server.MinecraftServer;
 import net.neoforged.neoforge.common.NeoForge;
@@ -21,14 +22,16 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
  * <p>Whatever the hooks do not cover is reported as an explicit remainder, and
  * the level tick is printed as its own bracket, so the remainder splits into
  * "inside the level tick but not in a hooked phase" and "outside the level tick
- * entirely" (network, saves, server bookkeeping). A large unattributed slice
- * stays visible instead of being hidden behind a tidy list of zeros.
+ * entirely" (network, saves, server bookkeeping). The remainder is clamped at
+ * zero: the phases are measured with separate counter reads, so they can add up to
+ * a hair more than the tick window, and printing a negative remainder would look
+ * like a finding instead of measurement noise.
  *
  * <p>A warmup window is skipped before accounting starts. Chunk generation,
  * lighting and the first passes over freshly summoned mobs are one-off costs; if
- * they land inside the measured window, the average of a short run is dominated
- * by them and two runs with identical settings still differ by tens of percent.
- * The allocation profile is started at the same boundary, for the same reason.
+ * they land inside the measured window, the average of a short run is dominated by
+ * them and two runs with identical settings still differ by tens of percent. The
+ * allocation profile is started at the same boundary, for the same reason.
  *
  * <p>The run always terminates. The tick budget ends it from the tick thread, and
  * a watchdog thread ends it on wall clock even when the server has paused itself
@@ -87,8 +90,8 @@ public final class TickAllocProbe {
     }
 
     /**
-     * Wall clock guard. A paused server stops ticking, so the tick budget can
-     * never fire; without this the job would sit until the shell timeout and the
+     * Wall clock guard. A paused server stops ticking, so the tick budget can never
+     * fire; without this the job would sit until the shell timeout and the
      * measurement would be reported as a failure even though the data was good.
      */
     private static void startWatchdog() {
@@ -114,6 +117,7 @@ public final class TickAllocProbe {
         if (windowTicks > 0) report();
         System.out.println("[gclab] stopping server: " + why + " after " + totalTicks + " ticks");
         System.out.println("[gclab] summary " + summary());
+        ShapeMoveCache.report();
         Counters.report();
         AllocProfile.stopAndReport();
         System.out.println("[gclab] stopped");
@@ -133,8 +137,8 @@ public final class TickAllocProbe {
         if (!warm) {
             if (--warmupTicks <= 0) {
                 warm = true;
-                // Start the profile at the same boundary the accounting starts,
-                // so class ranking and phase numbers describe the same window.
+                // Start the profile at the same boundary the accounting starts, so
+                // class ranking and phase numbers describe the same window.
                 AllocProfile.start();
                 System.out.println("[gclab] warmup finished, measuring starts now");
             }
@@ -164,7 +168,7 @@ public final class TickAllocProbe {
                 ticks, avg, peakBytes, totalBytes);
 
         long attributed = Phases.printWindow(ticks, window);
-        long rest = window - attributed;
+        long rest = Math.max(0, window - attributed);
         System.out.printf(Locale.ROOT,
                 "[gclab] phase unattributed avg=%d B/tick share=%d%% (outside the hooked phases)%n",
                 rest / ticks, window == 0 ? 0 : (rest * 100) / window);
