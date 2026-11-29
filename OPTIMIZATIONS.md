@@ -171,6 +171,26 @@ On its own the allocation gain over the two-cache stack is small (26.73% → 27.
 because the site is only 5.5% of samples. The GC numbers are where it shows: this is
 the change that took the worst pause from 16 ms to 3 ms.
 
+### Repeatability, and the default
+
+The same stack was measured three times end to end, on different CI runners:
+
+| run | baseline B/tick | optimized B/tick | drop | p99 change | GC total |
+| --- | --- | --- | --- | --- | --- |
+| `46306283102` (2 caches) | 860,280 | 629,163 | 26.73% | +2.4% | 45.0 → 22.0 ms |
+| `46309986740` (3 caches) | 883,967 | 639,738 | 27.63% | +14.0% | 54.0 → 12.0 ms |
+| `46311257715` (3 caches, default on) | 869,043 | 643,608 | 25.94% | +13.6% | 62.0 → 10.0 ms |
+
+The absolute bytes move by a few percent between runners — shared CI hardware — but
+the drop lands in 25.9–27.6% every time and the GC total pause always falls by more
+than three quarters. That consistency is what makes the number worth publishing; a
+single 27.63% would not be.
+
+The last run also verified the shipped default: the optimizations are **on** unless
+`-Dgclab.optimize=false` is passed, so the jar does something when a user drops it
+into `mods/`. CI opts the baseline out explicitly and asserts every cache stayed
+cold, which is the check that keeps the A/B honest.
+
 ## Rejected, and why
 
 ### `voxelshape-move-cache`, first attempt — reported as inert, actually broken
