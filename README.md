@@ -22,23 +22,26 @@ memo caches on the vanilla collision path, **four independent runs**:
 | 1 (2 caches) | 860,280 | 629,163 | 26.73% | +2.4% |
 | 2 (3 caches) | 883,967 | 639,738 | 27.63% | +14.0% |
 | 3 (3 caches, default on) | 869,043 | 643,608 | 25.94% | +13.6% |
-| 4 (same code as 3) | 844,124 | 718,488 | **14.88%** | +12.7% |
+| 4 (+ parity test code) | 851,912 | 723,459 | **15.08%** | +13.7% |
+| 5 (same code as 4) | 844,124 | 718,488 | **14.88%** | +12.7% |
 
-So the honest number is **15–28% less allocation**, not one flattering figure. Run 4
-used byte-identical optimization code and still dropped only 14.88%, which is the real
-width of this measurement on shared CI hardware.
+So the honest number is **15–28% less allocation**, not one flattering figure. The runs
+cluster: three at 26–28%, two at 15%. Same optimization code throughout, so the width
+is real, and the extra ~100 KB/tick in the 15% runs sits in the entity phase where the
+caches are demonstrably working — an unmeasured second allocation site, not a cache
+regression. It is listed as an open lead rather than papered over.
 
 Two things are written down instead of hidden:
 
-- **p99 got slightly worse** in all four runs (+2.4% to +14%). The lookups cost a fixed
+- **p99 got slightly worse** in all five runs (+2.4% to +14%). The lookups cost a fixed
   amount on the hottest path; the gain is in the tail, not the median.
 - **The GC pause numbers are not yet reliable.** Three runs showed total pause falling
-  by three quarters; run 4 showed it *rising* (9.0 → 50.0 ms) with identical code,
-  because a handful of young collections inside 2400 ticks is too small a sample. Do
-  not quote the -78% as a result — it was three-of-four, not a law.
+  by three quarters; one was a wash, one went *up* (9.0 → 50.0 ms) with unchanged
+  code, because a handful of young collections inside 2400 ticks is too small a
+  sample. Do not quote the -78% as a result — it was three-of-five, not a law.
 
 What held in every run is the direct count: bytes per tick falls, every cache above
-87% hit rate, every baseline cache cold. See
+86% hit rate, every baseline cache cold. See
 [OPTIMIZATIONS.md](OPTIMIZATIONS.md) for the method, the A/B gates, per-cache numbers,
 the collision parity test, and the two attempts that were rejected with reasons.
 
