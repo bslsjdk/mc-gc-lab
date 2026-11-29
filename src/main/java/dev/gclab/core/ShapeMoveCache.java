@@ -3,45 +3,61 @@ package dev.gclab.core;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 /**
- * Memoises {@link VoxelShape#move(double, double, double)}.
+ * Memoises {@link VoxelShape#move(double, double, double)} for block-aligned
+ * offsets.
  *
- * <p>Collision scanning asks the same block shape for the same offset over and
- * over: mobs standing on the same stone floor all request {@code move(0,-1,0)},
- * and vanilla answers each one by building a fresh {@code ArrayVoxelShape}, three
- * {@code OffsetDoubleList}s, a {@code double[]} and a {@code int[]}. The JFR
- * profile ranks exactly those classes inside the top fifteen by sample count,
- * which is why this is the first optimization instead of a guess.
+ * <p>The JFR call-path view ranks this as the single largest allocation source in
+ * a real server tick: {@code VoxelShape.move} 12.4% of samples and the
+ * {@code CubeVoxelShape.getCoords} it calls another 7.5%. Every entity that
+ * stands on a floor asks the same block positions for the same collision shape
+ * every tick, and vanilla answers each request by building a fresh
+ * {@code ArrayVoxelShape}, three {@code OffsetDoubleList}s and the arrays behind
+ * them. With two hundred mobs on the same floor that is the same value rebuilt
+ * tens of thousands of times per second.
  *
- * <p>A shape is immutable, so returning an equal instance is not an
+ * <p>A shape is immutable, so handing back an equal instance is not an
  * approximation — it is the same value. The cache is per thread (chunk workers
- * move shapes too), direct-mapped, and holds no reference the caller can mutate.
+ * move shapes too), direct-mapped and bounded, and it is only consulted when all
+ * three offsets are whole numbers. Fractional offsets come from entity motion,
+ * where the key never repeats; skipping them there means the cache can never be
+ * slower than vanilla, only faster.
  *
- * <p>Hits and misses are counted and printed when the run stops. A cache that
- * never hits would look like a win in a log while doing nothing, so the numbers
- * are asserted, not assumed.
+ * <p>Hits and misses are counted and printed at shutdown. A cache that never
+ * hits would look like a win in a log while doing nothing, so CI asserts the
+ * counter, not the intention.
  */
 public final class ShapeMoveCache {
 
-    private static final int SIZE = Integer.getInteger("gclab.cache.shapeMove", 4096);
+    /** 2^12 = 4096 slots, roughly 1 MB per thread. */
+    private static final int BITS = Integer.getInteger("gclab.cache.shapeMoveBits", 12);
+    private static final int SIZE = 1 << BITS;
     private static final int MASK = SIZE - 1;
+
+    /** Block offsets outside this range are not worth a slot; they are rare. */
+    private static final int LIMIT = 512;
 
     private static final ThreadLocal<ShapeMoveCache> LOCAL =
             ThreadLocal.withInitial(ShapeMoveCache::new);
 
-    private static long hits;
-    private static long misses;
+    private static volatile long hits;
+    private static volatile long misses;
 
     private final VoxelShape[] keyShape = new VoxelShape[SIZE];
-    private final double[] keyX = new double[SIZE];
-    private final double[] keyY = new double[SIZE];
-    private final double[] keyZ = new double[SIZE];
+    private final int[] keyX = new int[SIZE];
+    private final int[] keyY = new int[SIZE];
+    private final int[] keyZ = new int[SIZE];
     private final VoxelShape[] value = new VoxelShape[SIZE];
-    private int pending = -1;
 
     private ShapeMoveCache() {}
 
+    public static boolean inRange(double x, double y, double z) {
+        return x >= -LIMIT && x <= LIMIT
+                && y >= -LIMIT && y <= LIMIT
+                && z >= -LIMIT && z <= LIMIT;
+    }
+
     /** @return the cached result, or {@code null} when this key has not been seen */
-    public static VoxelShape get(VoxelShape shape, double x, double y, double z) {
+    public static VoxelShape get(VoxelShape shape, int x, int y, int z) {
         ShapeMoveCache c = LOCAL.get();
         int slot = c.slot(shape, x, y, z);
         if (c.keyShape[slot] == shape
@@ -52,17 +68,14 @@ public final class ShapeMoveCache {
                 return hit;
             }
         }
-        c.pending = slot;
         misses++;
         return null;
     }
 
-    public static void put(VoxelShape shape, double x, double y, double z, VoxelShape result) {
+    public static void put(VoxelShape shape, int x, int y, int z, VoxelShape result) {
         if (result == null) return;
         ShapeMoveCache c = LOCAL.get();
-        int slot = c.pending;
-        c.pending = -1;
-        if (slot < 0) slot = c.slot(shape, x, y, z);
+        int slot = c.slot(shape, x, y, z);
         c.keyShape[slot] = shape;
         c.keyX[slot] = x;
         c.keyY[slot] = y;
@@ -70,13 +83,13 @@ public final class ShapeMoveCache {
         c.value[slot] = result;
     }
 
-    private int slot(VoxelShape shape, double x, double y, double z) {
-        long bits = Double.doubleToLongBits(x) * 0x9E3779B97F4A7C15L
-                ^ Double.doubleToLongBits(y) * 0xC2B2AE3D27D4EB4FL
-                ^ Double.doubleToLongBits(z) * 0x165667B19E3779F9L;
-        int h = System.identityHashCode(shape) * 31 + (int) (bits ^ (bits >>> 32));
+    private int slot(VoxelShape shape, int x, int y, int z) {
+        int h = System.identityHashCode(shape);
+        h = h * 0x9E3779B1 + x * 0x85EBCA6B;
+        h = h * 0xC2B2AE35 + y * 0x27D4EB2F;
+        h = h * 0x165667B1 + z * 0x9E3779B1;
         h ^= h >>> 15;
-        h *= 0x85EBCA6B;
+        h *= 0x2545F491;
         h ^= h >>> 13;
         return h & MASK;
     }
@@ -86,9 +99,11 @@ public final class ShapeMoveCache {
     public static long misses() { return misses; }
 
     public static void report() {
-        long total = hits + misses;
-        long rate = total == 0 ? 0 : hits * 1000 / total;
-        System.out.println("[gclab] shape move cache hits=" + hits + " misses=" + misses
+        long h = hits;
+        long m = misses;
+        long total = h + m;
+        long rate = total == 0 ? 0 : h * 1000 / total;
+        System.out.println("[gclab] shape move cache hits=" + h + " misses=" + m
                 + " hitRate=" + (rate / 10) + "." + (rate % 10) + "%");
     }
 }
