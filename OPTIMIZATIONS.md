@@ -210,12 +210,20 @@ handler is inlined into the caller, and whether that happened before the measure
 window is exactly the kind of thing that differs between two runs on shared hardware
 — which is why the same jar lands in two clusters.
 
-This is a real finding, and it is not fixed in this commit: fixing it means not
-putting a cancellable injection on the hottest path at all (for example hoisting the
-lookup to a caller that already allocates, or a Mixin version that caches the
-`CallbackInfo`), and that is a code change that has to be measured, not asserted. Until
-then the honest statement is: **15–28% less allocation, and the lower end is the
-number this mod is costing itself.**
+The arithmetic checks out. The three caches are entered about 8.5M + 1.1M + 2.2M
+≈ 11.8M times per 2400 ticks, i.e. ~4,900 cancellable injections per tick, and a
+`CallbackInfoReturnable` is on the order of 16 bytes: ~78 KB/tick of predicted garbage
+against ~74 KB/tick measured. That is not a coincidence, it is the bill for cancelling
+on a hot path.
+
+This is not fixed in this commit, and the reason is worth stating: **cancellation is
+what makes the caches pay.** A non-cancellable injection can read the result but cannot
+skip the work, so vanilla would still build the shape and the allocation saving would
+be exactly zero — the "moved the samples somewhere else" failure this document already
+warns about. So the fix is not "make it non-cancellable"; it is to cancel fewer times,
+or at a coarser level, so that one cancellation covers many shapes. Until that is
+built and measured, the honest statement is: **15–28% less allocation, and the lower
+end is the number this mod is costing itself.**
 
 The GC column is worse than noisy, and the last two runs are why this section got
 rewritten. Run 4 was a wash (37.0 → 37.0 ms), run 5 went the wrong way (9.0 →
@@ -323,6 +331,7 @@ for the next pass:
 | `CollisionGetter.findSupportingBlock` | 4.1% | called from `Entity.checkSupportingBlock` |
 | `VoxelShape.move` | 3.8% | the fractional-offset remainder the cache cannot serve |
 | `AABB.expandTowards` | 3.7% | pure function of box + vector, cacheable like inflate |
+| `CallbackInfoReturnable` | up to 9.9% | our own cost; removable only by cancelling less, not by cancelling differently |
 | `CollisionGetter.lambda$getBlockCollisionsFromContext$0` | 3.2% | iterator lambda per collision scan |
 
 `AABB` is now 13.8% of samples by class, spread over `expandTowards`,
