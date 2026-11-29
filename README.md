@@ -11,6 +11,40 @@ Lithium rewrites algorithms, Sodium rewrites rendering. Both reduce *work*. Almo
 nobody reduces *garbage*. On a 2 GB phone heap that is the difference between a
 smooth world and a 400 ms stall every few seconds.
 
+## Results so far
+
+Measured on a real NeoForge dedicated server in CI — fresh superflat world, fixed
+seed, 2400 measured ticks per run, baseline and optimized in the same job. Three
+memo caches on the vanilla collision path:
+
+| metric | baseline | optimized | |
+| --- | --- | --- | --- |
+| allocation | 883,967 B/tick | 639,738 B/tick | **-27.63%** |
+| GC total pause | 54.0 ms | 12.0 ms | **-78%** |
+| GC max pause | 16.00 ms | 3.00 ms | **-81%** |
+| tick max | 19.15 ms | 8.62 ms | -55% |
+| tick p99 | 4.85 ms | 5.53 ms | +14% |
+
+The p99 got slightly worse and that is written down rather than hidden: the lookups
+cost a fixed amount on the hottest path, and the gain is in the GC tail, not in the
+median. See [OPTIMIZATIONS.md](OPTIMIZATIONS.md) for the method, the A/B gates, the
+numbers per cache, and the two attempts that were rejected with reasons.
+
+## Install
+
+Grab the jar from [Releases](https://github.com/bslsjdk/mc-gc-lab/releases), drop it
+into `mods/`, done. Minecraft 26.3 / NeoForge 26.3.0.115 / Java 25.
+
+The optimizations are **off by default** so the same jar can measure a server
+untouched and then optimized. Turn them on with:
+
+```
+-Dgclab.optimize=true
+```
+
+Works on dedicated servers, single-player worlds and clients alike — it is a
+server-side tick patch and touches nothing in rendering.
+
 ## What is in here
 
 | Package | Purpose |
@@ -45,8 +79,10 @@ reference) plus one line per lab phase:
 ```
 
 The server smoke job builds the jar, copies it into `run/mods/`, boots a real
-dedicated server, runs the embedded benchmark and stops itself after
-`gclab.stopAfterTicks`.
+dedicated server twice — once with the optimizations off, once on — and asserts the
+comparison is valid before accepting it: same entity population in both runs, every
+cache cold in the baseline, every cache warm above a hit floor in the optimized run,
+allocation down by at least 1%, and p99 tick time not worse by more than 25%.
 
 The benchmark fails the build when the optimized path allocates more than
 `-PgclabBudget=<bytes>`. Default budget is 0 bytes per iteration.
