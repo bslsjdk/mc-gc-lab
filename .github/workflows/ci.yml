@@ -66,13 +66,16 @@ jobs:
         run: gradle --no-daemon build -x test
       - name: Install the jar into the server mods directory
         run: |
+          rm -rf run/mods
           mkdir -p run/mods
-          cp build/libs/gclab-*.jar run/mods/
+          jar=$(find build/libs -maxdepth 1 -name 'gclab-*.jar' ! -name '*-sources.jar' -print -quit)
+          test -n "$jar"
+          cp "$jar" run/mods/
           ls -l run/mods
       - name: Dedicated server with the packaged jar
         run: |
           set -o pipefail
-          timeout 600 gradle --no-daemon runPackagedServer --stacktrace -PgclabStopTicks=600 2>&1 | tee server.log
+          timeout 900 gradle --no-daemon runPackagedServer --stacktrace -PgclabStopTicks=600 -PgclabWarmup=50 -PgclabIters=100 2>&1 | tee server.log
           grep -q '\[gclab\] tick allocation probe active' server.log
           grep -q 'BENCH_RESULT=PASS' server.log
           grep -qE '\[gclab\] phase entity avg=0 B/tick' server.log
