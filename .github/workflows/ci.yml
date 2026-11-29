@@ -73,8 +73,8 @@ jobs:
           # level-seed + level-type=flat: the world must be identical between the
           # two runs AND free of hazards. A normal world put the summoned zombies
           # on random terrain, so they took fall damage at different times and the
-          # entity tick count of the two runs differed by 2.7% — enough to void
-          # the comparison. Superflat gives a flat y=-61 surface: same seed, same
+          # entity tick count of the two runs differed by 2.7% — enough to void the
+          # comparison. Superflat gives a flat y=-61 surface: same seed, same
           # population, same work.
           cat > run/server.properties <<'PROPS'
           pause-when-empty-seconds=0
@@ -107,10 +107,9 @@ jobs:
           grep -q '\[gclab\] stopping server:' baseline.log
           grep -qE '\[gclab\] alloc profile samples=[1-9][0-9]*' baseline.log
           grep -q '\[gclab\] alloc site #1' baseline.log
-          # The entity phase must dominate now that it hooks tickNonPassenger.
-          # If the hook silently stops matching, the phase collapses to near zero
-          # and the remainder jumps back to ~80%, which is the bug this assertion
-          # guards against.
+          # The entity phase must dominate now that it hooks tickNonPassenger. If
+          # the hook silently stops matching, the phase collapses toward zero and
+          # the remainder jumps back up — the exact bug this guards against.
           python3 - baseline.log <<'PY'
           import re, sys
           text = open(sys.argv[1], encoding='utf8', errors='replace').read()
@@ -120,31 +119,105 @@ jobs:
           avg, share, calls = int(m.group(1)), int(m.group(2)), int(m.group(3))
           print(f"entity phase avg={avg} share={share}% calls={calls}")
           if calls < 10000:
-              print("entity hook is not matching every entity tick")
+              print("entity hook is not matching every entity tick"); sys.exit(1)
+          PY
+          # The optimization must be off in this run, so its cache must stay cold.
+          python3 - baseline.log <<'PY'
+          import re, sys
+          text = open(sys.argv[1], encoding='utf8', errors='replace').read()
+          m = re.search(r'shape move cache hits=(\d+) misses=(\d+)', text)
+          if not m:
+              print("no cache report"); sys.exit(1)
+          if int(m.group(1)) or int(m.group(2)):
+              print("cache was active in the baseline run"); sys.exit(1)
+          print("baseline cache untouched")
+          PY
+
+      - name: Optimized run (optimizations on)
+        run: |
+          set -euo pipefail
+          rm -rf run/world
+          timeout 1500 gradle --no-daemon runPackagedServer \
+            $BASE_ARGS -PgclabOptimize=true 2>&1 | tee optimized.log
+          grep -q '\[gclab\] phase hooks attached: 4/4' optimized.log
+          grep -q '\[gclab\] optimize flag=true' optimized.log
+          grep -q '\[gclab\] optimize registered: voxelshape-move-cache' optimized.log
+          grep -q '\[gclab\] autotest: load issued' optimized.log
+          grep -q '\[gclab\] warmup finished, measuring starts now' optimized.log
+          grep -q '\[gclab\] stopping server:' optimized.log
+          grep -qE '\[gclab\] alloc profile samples=[1-9][0-9]*' optimized.log
+          # The cache must actually serve. A cache with a handful of hits would
+          # "optimize" nothing while still looking like a registered feature.
+          python3 - optimized.log <<'PY'
+          import re, sys
+          text = open(sys.argv[1], encoding='utf8', errors='replace').read()
+          m = re.search(r'shape move cache hits=(\d+) misses=(\d+) hitRate=([\d.]+)%', text)
+          if not m:
+              print("no shape move cache report: the mixin never ran"); sys.exit(1)
+          hits, misses, rate = int(m.group(1)), int(m.group(2)), float(m.group(3))
+          print(f"cache hits={hits} misses={misses} hitRate={rate}%")
+          if hits < 100000:
+              print("cache barely hit: the optimization is effectively inert")
               sys.exit(1)
           PY
 
-      - name: Compare and report
+      - name: Compare and assert
         run: |
           set -euo pipefail
           pick() {
             grep -oE 'summary ticks=[0-9]+ avg=[0-9]+ B/tick' "$1" | tail -1 \
               | sed -E 's/.*avg=([0-9]+) B.*/\1/'
           }
+          calls() {
+            grep -oE 'phase entity avg=[0-9]+ B/tick peak=[0-9]+ B share=[0-9]+% calls=[0-9]+' "$1" \
+              | tail -1 | sed -E 's/.*calls=([0-9]+).*/\1/'
+          }
           base=$(pick baseline.log)
-          echo "baseline: ${base} B/tick"
-          echo "=== phases ==="
+          opt=$(pick optimized.log)
+          bcalls=$(calls baseline.log)
+          ocalls=$(calls optimized.log)
+          echo "baseline:  ${base} B/tick  entity calls=${bcalls}"
+          echo "optimized: ${opt} B/tick  entity calls=${ocalls}"
+
+          echo "=== baseline phases ==="
           grep -E '\[gclab\] (phase |split )' baseline.log | tail -7
+          echo "=== optimized phases ==="
+          grep -E '\[gclab\] (phase |split )' optimized.log | tail -7
+          echo "=== cache ==="
+          grep -E '\[gclab\] shape move cache' baseline.log optimized.log || true
           echo "=== call counters ==="
-          grep -E '\[gclab\] calls ' baseline.log || true
-          echo "=== top alloc sites ==="
-          grep -E '\[gclab\] alloc site #' baseline.log | head -15
-          echo "=== top callpaths ==="
-          grep -E '\[gclab\] alloc callpath #' baseline.log | head -12
-          echo "=== top classes ==="
-          grep -E '\[gclab\] alloc class #' baseline.log | head -12
-          test -n "$base"
+          grep -E '\[gclab\] calls ' optimized.log || true
+          echo "=== baseline top callpaths ==="
+          grep -E '\[gclab\] alloc callpath #' baseline.log | head -10
+          echo "=== optimized top callpaths ==="
+          grep -E '\[gclab\] alloc callpath #' optimized.log | head -10
+
+          test -n "$base" -a -n "$opt"
           test "$base" -gt 0
+          test -n "$bcalls" -a -n "$ocalls"
+          python3 - "$bcalls" "$ocalls" <<'PY'
+          import sys
+          b, o = int(sys.argv[1]), int(sys.argv[2])
+          diff = abs(b - o) * 100.0 / max(b, o)
+          print(f"population drift: {diff:.2f}% ({b} vs {o})")
+          if diff > 1.0:
+              print("the two runs ticked different populations: A/B is void")
+              sys.exit(1)
+          PY
+
+          python3 - "$base" "$opt" <<'PY'
+          import sys
+          base, opt = int(sys.argv[1]), int(sys.argv[2])
+          drop = (base - opt) * 100.0 / base
+          print(f"drop: {drop:.2f}%")
+          if opt >= base:
+              print("regression: the optimized run allocated more")
+              sys.exit(1)
+          if drop < 1.0:
+              print("improvement below 1%: not accepted as an optimization")
+              sys.exit(1)
+          print(f"accepted: {drop:.2f}% less allocation")
+          PY
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -152,4 +225,5 @@ jobs:
           name: server-logs
           path: |
             baseline.log
+            optimized.log
           if-no-files-found: ignore
