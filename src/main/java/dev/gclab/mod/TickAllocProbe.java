@@ -1,9 +1,9 @@
 package dev.gclab.mod;
 
 import dev.gclab.core.Alloc;
+import dev.gclab.core.Counters;
 import dev.gclab.core.Opt;
 import dev.gclab.core.Phases;
-import dev.gclab.core.ShapeMoveCache;
 import java.util.Locale;
 import net.minecraft.server.MinecraftServer;
 import net.neoforged.neoforge.common.NeoForge;
@@ -14,7 +14,7 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
  *
  * <p>The whole-tick number is what vanilla actually hands to the GC. The phase
  * lines come from the mixins in {@code dev.gclab.mixin}, which measure real
- * {@code Entity#tick}, {@code ServerLevel#tickChunk},
+ * {@code ServerLevel#tickNonPassenger}, {@code ServerLevel#tickChunk},
  * {@code ServerChunkCache#tick} and {@code ServerLevel#tick}. There is no
  * synthetic workload here.
  *
@@ -30,10 +30,10 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
  * by them and two runs with identical settings still differ by tens of percent.
  * The allocation profile is started at the same boundary, for the same reason.
  *
- * <p>The run always terminates. The tick budget ends it from the tick thread,
- * and a watchdog thread ends it on wall clock even when the server has paused
- * itself and stopped ticking entirely — that failure mode previously turned the
- * whole measurement into a shell timeout instead of a result.
+ * <p>The run always terminates. The tick budget ends it from the tick thread, and
+ * a watchdog thread ends it on wall clock even when the server has paused itself
+ * and stopped ticking entirely — that failure mode previously turned the whole
+ * measurement into a shell timeout instead of a result.
  */
 public final class TickAllocProbe {
 
@@ -114,9 +114,7 @@ public final class TickAllocProbe {
         if (windowTicks > 0) report();
         System.out.println("[gclab] stopping server: " + why + " after " + totalTicks + " ticks");
         System.out.println("[gclab] summary " + summary());
-        // Only meaningful when the optimization ran; CI asserts a non-zero hit
-        // count so a cache that silently never matches cannot pass as a win.
-        ShapeMoveCache.report();
+        Counters.report();
         AllocProfile.stopAndReport();
         System.out.println("[gclab] stopped");
         server.halt(false);
