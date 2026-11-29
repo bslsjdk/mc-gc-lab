@@ -37,6 +37,10 @@ neoForge {
             systemProperty 'gclab.autotest', findProperty('gclabAutotest') ?: 'false'
             systemProperty 'gclab.profile', findProperty('gclabProfile') ?: 'false'
             systemProperty 'gclab.optimize', findProperty('gclabOptimize') ?: 'false'
+            // Behavioural fingerprint: per-entity block and onGround, printed at
+            // shutdown so two runs can be compared for exact parity. Off by
+            // default because it is O(entities) strings.
+            systemProperty 'gclab.fingerprint', findProperty('gclabFingerprint') ?: 'false'
             // NeoForge loads the mod as an automatic module, so it does not read
             // jdk.jfr on its own. Without this the profiler is silently
             // unreachable and the run would claim "no hot spots".
