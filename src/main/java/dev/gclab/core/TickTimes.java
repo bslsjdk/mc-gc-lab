@@ -54,7 +54,10 @@ public final class TickTimes {
             for (GarbageCollectorMXBean bean : beans) {
                 if (!(bean instanceof NotificationEmitter emitter)) continue;
                 NotificationListener listener = (Notification n, Object handback) -> {
-                    if (!"jmx.memory.gc".equals(n.getType())) return;
+                    // The notification type is version- and vendor-dependent
+                    // ("com.sun.management.gc.notification" on HotSpot). Match on
+                    // the payload instead of the name: anything carrying gcInfo is
+                    // a collection, and anything that does not is ignored.
                     Object data = n.getUserData();
                     if (!(data instanceof CompositeData cd)) return;
                     Object info = cd.get("gcInfo");
