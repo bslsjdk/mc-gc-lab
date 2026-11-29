@@ -7,6 +7,7 @@ import dev.gclab.core.Phases;
 import dev.gclab.core.AabbInflateCache;
 import dev.gclab.core.ShapeCreateCache;
 import dev.gclab.core.ShapeMoveCache;
+import dev.gclab.core.WorldFingerprint;
 import dev.gclab.core.TickTimes;
 import java.util.Locale;
 import net.minecraft.server.MinecraftServer;
@@ -127,6 +128,11 @@ public final class TickAllocProbe {
         if (windowTicks > 0) report();
         System.out.println("[gclab] stopping server: " + why + " after " + totalTicks + " ticks");
         System.out.println("[gclab] summary " + summary());
+        // Printed before the caches report so the fingerprint describes the world,
+        // not the instrumentation. Only when asked: it is O(entities) strings.
+        if (Boolean.getBoolean("gclab.fingerprint")) {
+            WorldFingerprint.dump(server.getAllLevels());
+        }
         ShapeMoveCache.report();
         ShapeCreateCache.report();
         AabbInflateCache.report();
