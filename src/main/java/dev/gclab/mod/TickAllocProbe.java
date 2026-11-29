@@ -12,12 +12,20 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
  *
  * <p>The whole-tick number is what vanilla actually hands to the GC. The phase
  * lines come from the mixins in {@code dev.gclab.mixin}, which measure real
- * {@code Entity#tick}, {@code ServerLevel#tickChunk} and
- * {@code ServerChunkCache#tick}. There is no synthetic workload here.
+ * {@code Entity#tick}, {@code ServerLevel#tickChunk},
+ * {@code ServerChunkCache#tick} and {@code ServerLevel#tick}. There is no
+ * synthetic workload here.
  *
- * <p>Whatever the hooks do not cover is reported as an explicit remainder, so a
- * large unattributed slice is visible instead of being hidden by a tidy list of
- * zeros.
+ * <p>Whatever the hooks do not cover is reported as an explicit remainder, and
+ * the level tick is printed as its own bracket, so the remainder splits into
+ * "inside the level tick but not in a hooked phase" and "outside the level tick
+ * entirely" (network, saves, server bookkeeping). A large unattributed slice
+ * stays visible instead of being hidden behind a tidy list of zeros.
+ *
+ * <p>The run always terminates. The tick budget ends it from the tick thread,
+ * and a watchdog thread ends it on wall clock even when the server has paused
+ * itself and stopped ticking entirely — that failure mode previously turned the
+ * whole measurement into a shell timeout instead of a result.
  */
 public final class TickAllocProbe {
 
@@ -30,23 +38,30 @@ public final class TickAllocProbe {
     private static long totalBytes;
     private static long totalTicks;
     private static int stopAfterTicks;
+    private static long maxWallMillis;
+    private static long startedAt;
     private static boolean installed;
+    private static boolean stopping;
+    private static MinecraftServer server;
 
     private TickAllocProbe() {}
 
-    public static synchronized void install() {
+    public static synchronized void install(MinecraftServer theServer) {
         if (installed) return;
         installed = true;
+        server = theServer;
         if (!Alloc.supported()) {
             System.out.println("[gclab] thread allocation counters unavailable; probe idle");
             return;
         }
 
         stopAfterTicks = Integer.getInteger("gclab.stopAfterTicks", 0);
+        maxWallMillis = Integer.getInteger("gclab.maxWall", 0) * 1000L;
+        startedAt = System.currentTimeMillis();
         Phases.setActive(true);
 
         NeoForge.EVENT_BUS.addListener(ServerTickEvent.Pre.class, e -> beginTick());
-        NeoForge.EVENT_BUS.addListener(ServerTickEvent.Post.class, e -> endTick(e.getServer()));
+        NeoForge.EVENT_BUS.addListener(ServerTickEvent.Post.class, e -> endTick());
 
         int attached = Phases.attachedCount();
         System.out.println("[gclab] tick allocation probe active, report every " + REPORT_EVERY + " ticks");
@@ -54,13 +69,46 @@ public final class TickAllocProbe {
         if (attached == 0) {
             System.out.println("[gclab] WARNING no phase hook attached, only the whole-tick number is real");
         }
+        startWatchdog();
+    }
+
+    /**
+     * Wall clock guard. A paused server stops ticking, so the tick budget can
+     * never fire; without this the job would sit until the shell timeout and the
+     * measurement would be reported as a failure even though the data was good.
+     */
+    private static void startWatchdog() {
+        if (maxWallMillis <= 0) return;
+        Thread t = new Thread(() -> {
+            long deadline = startedAt + maxWallMillis;
+            while (System.currentTimeMillis() < deadline) {
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+            stop("wall clock budget " + (maxWallMillis / 1000) + "s");
+        }, "gclab-watchdog");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static synchronized void stop(String why) {
+        if (stopping) return;
+        stopping = true;
+        if (windowTicks > 0) report();
+        System.out.println("[gclab] stopping server: " + why + " after " + totalTicks + " ticks");
+        System.out.println("[gclab] summary " + summary());
+        System.out.println("[gclab] stopped");
+        server.halt(false);
     }
 
     private static void beginTick() {
         tickStart = Alloc.bytes();
     }
 
-    private static void endTick(MinecraftServer server) {
+    private static void endTick() {
         if (tickStart < 0) return;
         long now = Alloc.bytes();
         long tickBytes = now - tickStart;
@@ -76,25 +124,31 @@ public final class TickAllocProbe {
             report();
         }
         if (stopAfterTicks > 0 && totalTicks >= stopAfterTicks) {
-            System.out.println("[gclab] stopAfterTicks=" + stopAfterTicks + " reached, stopping server");
-            System.out.println("[gclab] summary " + summary());
-            server.halt(false);
+            stop("tick budget " + stopAfterTicks + " ticks");
         }
     }
 
     private static void report() {
         long window = windowBytes;
         long ticks = windowTicks;
+        long avg = window / ticks;
         System.out.printf(Locale.ROOT,
                 "[gclab] ticks=%d avg=%,d B/tick peak=%,d B total=%,d B%n",
-                ticks, window / ticks, peakBytes, totalBytes);
+                ticks, avg, peakBytes, totalBytes);
+
         long attributed = Phases.printWindow(ticks, window);
         long rest = window - attributed;
-        long restAvg = rest / ticks;
-        long restShare = window == 0 ? 0 : (rest * 100) / window;
         System.out.printf(Locale.ROOT,
-                "[gclab] phase unattributed avg=%d B/tick share=%d%% (server loop, players, saves)%n",
-                restAvg, restShare);
+                "[gclab] phase unattributed avg=%d B/tick share=%d%% (outside the hooked phases)%n",
+                rest / ticks, window == 0 ? 0 : (rest * 100) / window);
+
+        long level = Phases.lastWindowLevel();
+        long outside = Math.max(0, avg - level);
+        System.out.printf(Locale.ROOT,
+                "[gclab] split level_tick avg=%d B/tick outside_level avg=%d B/tick share=%d%% "
+                        + "(network, saves, server bookkeeping)%n",
+                level, outside, avg == 0 ? 0 : (outside * 100) / avg);
+
         windowBytes = 0;
         windowTicks = 0;
     }
