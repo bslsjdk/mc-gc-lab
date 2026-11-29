@@ -11,11 +11,13 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
  * Per-tick allocation probe.
  *
  * <p>The whole-tick number is what vanilla actually hands to the GC. The phase
- * lines come from the mixins in {@code dev.gclab.mixin}, which measure the real
- * {@code Entity#tick}, {@code BlockEntity#tick}, {@code ServerChunkCache#tick}
- * and {@code Connection#flush} calls. There is no synthetic workload here: if a
- * hook failed to attach, the phase prints {@code (hook not attached)} and the
- * server prints a loud warning instead of a number that looks fine.
+ * lines come from the mixins in {@code dev.gclab.mixin}, which measure real
+ * {@code Entity#tick}, {@code ServerLevel#tickChunk} and
+ * {@code ServerChunkCache#tick}. There is no synthetic workload here.
+ *
+ * <p>Whatever the hooks do not cover is reported as an explicit remainder, so a
+ * large unattributed slice is visible instead of being hidden by a tidy list of
+ * zeros.
  */
 public final class TickAllocProbe {
 
@@ -81,10 +83,18 @@ public final class TickAllocProbe {
     }
 
     private static void report() {
+        long window = windowBytes;
+        long ticks = windowTicks;
         System.out.printf(Locale.ROOT,
                 "[gclab] ticks=%d avg=%,d B/tick peak=%,d B total=%,d B%n",
-                windowTicks, windowBytes / windowTicks, peakBytes, totalBytes);
-        Phases.printWindow(windowTicks, windowBytes);
+                ticks, window / ticks, peakBytes, totalBytes);
+        long attributed = Phases.printWindow(ticks, window);
+        long rest = window - attributed;
+        long restAvg = rest / ticks;
+        long restShare = window == 0 ? 0 : (rest * 100) / window;
+        System.out.printf(Locale.ROOT,
+                "[gclab] phase unattributed avg=%d B/tick share=%d%% (server loop, players, saves)%n",
+                restAvg, restShare);
         windowBytes = 0;
         windowTicks = 0;
     }
