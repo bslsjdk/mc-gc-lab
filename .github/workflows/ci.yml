@@ -14,7 +14,8 @@ env:
   # Same server, same world seed, same machine, same job: only the optimize flag
   # differs. Anything else would make the A/B comparison meaningless.
   BASE_ARGS: >-
-    -PgclabStopTicks=2400 -PgclabAutotest=true -PgclabMaxWall=600 -PgclabProfile=true
+    -PgclabStopTicks=2400 -PgclabWarmupTicks=400 -PgclabAutotest=true
+    -PgclabMaxWall=900 -PgclabProfile=true -PgclabGround=-60
 
 jobs:
   build:
@@ -46,7 +47,7 @@ jobs:
 
   server-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     needs: build
     steps:
       - uses: actions/checkout@v4
@@ -70,9 +71,13 @@ jobs:
           # pause-when-empty-seconds=0: an empty dedicated server pauses itself
           # after 60s and a paused server stops ticking, which is what made the
           # first runs hang until the shell timeout.
-          # level-seed: a random seed gives a different world per run, and a
-          # different world means a different amount of terrain, so the two runs
-          # would not be comparable at all.
+          #
+          # level-seed + level-type=flat: the world must be identical between the
+          # two runs AND free of hazards. A normal world put the summoned zombies
+          # on random terrain, so they took fall damage at different times and the
+          # entity tick count of the two runs differed by 2.7% — enough to void
+          # the comparison. Superflat gives a flat y=-61 surface: same seed, same
+          # population, same work.
           cat > run/server.properties <<'PROPS'
           pause-when-empty-seconds=0
           sync-chunk-writes=false
@@ -82,7 +87,9 @@ jobs:
           max-tick-time=-1
           online-mode=false
           level-seed=1337
-          level-type=minecraft\:normal
+          level-type=minecraft\:flat
+          generate-structures=false
+          difficulty=normal
           PROPS
           sed -i 's/^ *//' run/server.properties
 
@@ -95,13 +102,14 @@ jobs:
           # "optimized" run look 94% worse while the only difference was twice the
           # population.
           rm -rf run/world
-          timeout 900 gradle --no-daemon runPackagedServer \
+          timeout 1500 gradle --no-daemon runPackagedServer \
             $BASE_ARGS -PgclabOptimize=false 2>&1 | tee baseline.log
           grep -q '\[gclab\] phase hooks attached: 4/4' baseline.log
           if grep -q 'hook not attached' baseline.log; then
             echo "a phase hook failed to apply"; exit 1
           fi
           grep -q '\[gclab\] autotest: load issued' baseline.log
+          grep -q '\[gclab\] warmup finished, measuring starts now' baseline.log
           grep -q '\[gclab\] stopping server:' baseline.log
           grep -qE '\[gclab\] alloc profile samples=[1-9][0-9]*' baseline.log
           grep -q '\[gclab\] alloc site #1' baseline.log
@@ -110,10 +118,11 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf run/world
-          timeout 900 gradle --no-daemon runPackagedServer \
+          timeout 1500 gradle --no-daemon runPackagedServer \
             $BASE_ARGS -PgclabOptimize=true 2>&1 | tee optimized.log
           grep -q '\[gclab\] phase hooks attached: 4/4' optimized.log
           grep -q '\[gclab\] autotest: load issued' optimized.log
+          grep -q '\[gclab\] warmup finished, measuring starts now' optimized.log
           grep -q '\[gclab\] stopping server:' optimized.log
           grep -qE '\[gclab\] alloc profile samples=[1-9][0-9]*' optimized.log
           grep -q '\[gclab\] alloc site #1' optimized.log
@@ -149,11 +158,11 @@ jobs:
           echo "=== baseline top alloc classes ==="
           grep -E '\[gclab\] alloc class #' baseline.log | head -12
           echo "=== baseline top alloc sites ==="
-          grep -E '\[gclab\] alloc site #' baseline.log | head -12
+          grep -E '\[gclab\] alloc site #' baseline.log | head -15
           echo "=== baseline top class@site ==="
-          grep -E '\[gclab\] alloc class site #' baseline.log | head -12
+          grep -E '\[gclab\] alloc class site #' baseline.log | head -15
           echo "=== optimized top alloc sites ==="
-          grep -E '\[gclab\] alloc site #' optimized.log | head -12
+          grep -E '\[gclab\] alloc site #' optimized.log | head -15
           echo "=== registered optimizations ==="
           grep -E '\[gclab\] optimize ' optimized.log || true
 
@@ -169,7 +178,7 @@ jobs:
           b, o = int(sys.argv[1]), int(sys.argv[2])
           diff = abs(b - o) * 100.0 / max(b, o)
           print(f"population drift: {diff:.2f}% ({b} vs {o})")
-          if diff > 2.0:
+          if diff > 1.0:
               print("the two runs ticked different populations: A/B is void")
               sys.exit(1)
           PY
