@@ -6,23 +6,23 @@ import net.minecraft.world.phys.shapes.VoxelShape;
  * Memoises {@link VoxelShape#move(double, double, double)}.
  *
  * <p>Collision scanning asks the same block shape for the same offset over and
- * over: two hundred mobs standing on the same stone floor produce two hundred
- * identical {@code move(0, -1, 0)} calls, and vanilla answers each one by
- * building a fresh {@code ArrayVoxelShape} plus three {@code OffsetDoubleList}s.
- * The allocation profile ranks exactly those classes near the top.
+ * over: mobs standing on the same stone floor all request {@code move(0,-1,0)},
+ * and vanilla answers each one by building a fresh {@code ArrayVoxelShape}, three
+ * {@code OffsetDoubleList}s, a {@code double[]} and a {@code int[]}. The JFR
+ * profile ranks exactly those classes inside the top fifteen by sample count,
+ * which is why this is the first optimization instead of a guess.
  *
  * <p>A shape is immutable, so returning an equal instance is not an
  * approximation — it is the same value. The cache is per thread (chunk workers
- * move shapes too), direct-mapped, and holds no strong reference to anything the
- * caller could mutate.
+ * move shapes too), direct-mapped, and holds no reference the caller can mutate.
  *
- * <p>Hits and misses are counted, and the counts are printed when the run stops.
- * A cache that never hits would look like a win in the log while doing nothing,
- * so the numbers are checked instead of assumed.
+ * <p>Hits and misses are counted and printed when the run stops. A cache that
+ * never hits would look like a win in a log while doing nothing, so the numbers
+ * are asserted, not assumed.
  */
 public final class ShapeMoveCache {
 
-    private static final int SIZE = 512;
+    private static final int SIZE = Integer.getInteger("gclab.cache.shapeMove", 4096);
     private static final int MASK = SIZE - 1;
 
     private static final ThreadLocal<ShapeMoveCache> LOCAL =
@@ -58,6 +58,7 @@ public final class ShapeMoveCache {
     }
 
     public static void put(VoxelShape shape, double x, double y, double z, VoxelShape result) {
+        if (result == null) return;
         ShapeMoveCache c = LOCAL.get();
         int slot = c.pending;
         c.pending = -1;
@@ -70,12 +71,13 @@ public final class ShapeMoveCache {
     }
 
     private int slot(VoxelShape shape, double x, double y, double z) {
-        int h = System.identityHashCode(shape);
         long bits = Double.doubleToLongBits(x) * 0x9E3779B97F4A7C15L
                 ^ Double.doubleToLongBits(y) * 0xC2B2AE3D27D4EB4FL
                 ^ Double.doubleToLongBits(z) * 0x165667B19E3779F9L;
-        h = h * 31 + (int) (bits ^ (bits >>> 32));
+        int h = System.identityHashCode(shape) * 31 + (int) (bits ^ (bits >>> 32));
         h ^= h >>> 15;
+        h *= 0x85EBCA6B;
+        h ^= h >>> 13;
         return h & MASK;
     }
 
