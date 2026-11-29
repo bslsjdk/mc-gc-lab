@@ -1,15 +1,20 @@
 package dev.gclab.mod;
 
 import dev.gclab.core.Bench;
+import net.minecraft.server.MinecraftServer;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 
 /**
- * Entry point. The mod does two things: it installs a per-tick allocation probe
- * so a real server reports how many bytes each tick hands to the GC, and it can
- * run the standalone benchmark when -Dgclab.bench=true is passed.
+ * Entry point.
+ *
+ * <p>An empty server has nothing to tick, so entity and block entity phases read
+ * zero calls and the measurement says nothing. With {@code -Dgclab.autotest=true}
+ * the mod drives real load through the vanilla command system: force-loads a
+ * region, raises the random tick speed and summons entities. That way the phase
+ * split is measured against actual vanilla work, not against an idle server.
  */
 @Mod(GcLab.MOD_ID)
 public final class GcLab {
@@ -20,8 +25,6 @@ public final class GcLab {
     }
 
     private static void onServerStarted(ServerStartedEvent event) {
-        // Run the standalone benchmark before the probe so its garbage does not
-        // land in the first measured tick window.
         if (Boolean.getBoolean("gclab.bench")) {
             System.out.println("[gclab] running embedded benchmark");
             try {
@@ -31,6 +34,42 @@ public final class GcLab {
                 t.printStackTrace();
             }
         }
+
+        if (Boolean.getBoolean("gclab.autotest")) {
+            MinecraftServer server = event.getServer();
+            server.execute(() -> driveLoad(server));
+        }
+
         TickAllocProbe.install();
+    }
+
+    /** Issues vanilla commands so the server actually has entities and loaded chunks. */
+    private static void driveLoad(MinecraftServer server) {
+        int radius = Integer.getInteger("gclab.autotest.radius", 6);
+        int entities = Integer.getInteger("gclab.autotest.entities", 200);
+
+        System.out.println("[gclab] autotest: forceload radius=" + radius + " entities=" + entities);
+        run(server, "forceload add -" + radius * 16 + " -" + radius * 16
+                + " " + radius * 16 + " " + radius * 16);
+        run(server, "gamerule randomTickSpeed 20");
+        run(server, "gamerule doMobSpawning false");
+        run(server, "gamerule doDaylightCycle true");
+        run(server, "time set day");
+
+        for (int i = 0; i < entities; i++) {
+            double x = (i % 20) * 2.5 - 25;
+            double z = (i / 20) * 2.5 - 25;
+            run(server, "summon minecraft:zombie " + x + " 80 " + z
+                    + " {PersistenceRequired:1b,NoAI:0b}");
+        }
+        System.out.println("[gclab] autotest: load issued");
+    }
+
+    private static void run(MinecraftServer server, String command) {
+        try {
+            server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), command);
+        } catch (Throwable t) {
+            System.err.println("[gclab] autotest command failed: " + command + " -> " + t);
+        }
     }
 }
