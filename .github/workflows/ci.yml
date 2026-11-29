@@ -104,6 +104,7 @@ jobs:
           grep -q '\[gclab\] autotest: load issued' baseline.log
           grep -q '\[gclab\] stopping server:' baseline.log
           grep -qE '\[gclab\] alloc profile samples=[1-9][0-9]*' baseline.log
+          grep -q '\[gclab\] alloc site #1' baseline.log
 
       - name: Optimized run (optimizations on)
         run: |
@@ -115,6 +116,7 @@ jobs:
           grep -q '\[gclab\] autotest: load issued' optimized.log
           grep -q '\[gclab\] stopping server:' optimized.log
           grep -qE '\[gclab\] alloc profile samples=[1-9][0-9]*' optimized.log
+          grep -q '\[gclab\] alloc site #1' optimized.log
 
       - name: Compare and assert
         run: |
@@ -126,24 +128,51 @@ jobs:
             grep -oE 'summary ticks=[0-9]+ avg=[0-9]+ B/tick' "$1" | tail -1 \
               | sed -E 's/.*avg=([0-9]+) B.*/\1/'
           }
+          # Entity tick calls are the population check. If the two runs did not
+          # tick the same number of entities, they measured two different servers
+          # and no percentage is meaningful.
+          calls() {
+            grep -oE 'phase entity avg=[0-9]+ B/tick peak=[0-9]+ B share=[0-9]+% calls=[0-9]+' "$1" \
+              | tail -1 | sed -E 's/.*calls=([0-9]+).*/\1/'
+          }
           base=$(pick baseline.log)
           opt=$(pick optimized.log)
-          echo "baseline:  ${base} B/tick"
-          echo "optimized: ${opt} B/tick"
+          bcalls=$(calls baseline.log)
+          ocalls=$(calls optimized.log)
+          echo "baseline:  ${base} B/tick  entity calls=${bcalls}"
+          echo "optimized: ${opt} B/tick  entity calls=${ocalls}"
 
           echo "=== baseline phases ==="
           grep -E '\[gclab\] (phase |split )' baseline.log | tail -7
           echo "=== optimized phases ==="
           grep -E '\[gclab\] (phase |split )' optimized.log | tail -7
-          echo "=== baseline top allocators ==="
+          echo "=== baseline top alloc classes ==="
           grep -E '\[gclab\] alloc class #' baseline.log | head -12
-          echo "=== optimized top allocators ==="
-          grep -E '\[gclab\] alloc class #' optimized.log | head -12
+          echo "=== baseline top alloc sites ==="
+          grep -E '\[gclab\] alloc site #' baseline.log | head -12
+          echo "=== baseline top class@site ==="
+          grep -E '\[gclab\] alloc class site #' baseline.log | head -12
+          echo "=== optimized top alloc sites ==="
+          grep -E '\[gclab\] alloc site #' optimized.log | head -12
           echo "=== registered optimizations ==="
           grep -E '\[gclab\] optimize ' optimized.log || true
 
           test -n "$base" -a -n "$opt"
           test "$base" -gt 0
+
+          # Population guard: two runs of the same seed must tick the same
+          # entities. A mismatch means the world state leaked between runs and
+          # the comparison is void, whatever the numbers say.
+          test -n "$bcalls" -a -n "$ocalls"
+          python3 - "$bcalls" "$ocalls" <<'PY'
+          import sys
+          b, o = int(sys.argv[1]), int(sys.argv[2])
+          diff = abs(b - o) * 100.0 / max(b, o)
+          print(f"population drift: {diff:.2f}% ({b} vs {o})")
+          if diff > 2.0:
+              print("the two runs ticked different populations: A/B is void")
+              sys.exit(1)
+          PY
 
           # An optimization only counts if it is registered AND the measured
           # bytes-per-tick drops. If nothing is registered yet, the run is
