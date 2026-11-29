@@ -1,0 +1,16 @@
+{
+  "required": true,
+  "minVersion": "0.8.7",
+  "package": "dev.gclab.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "refmap": "gclab.refmap.json",
+  "mixins": [
+    "EntityTickMixin",
+    "BlockEntityTickMixin",
+    "ServerChunkCacheTickMixin",
+    "ConnectionFlushMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
