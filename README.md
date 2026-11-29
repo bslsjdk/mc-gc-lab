@@ -29,7 +29,7 @@ smooth world and a 400 ms stall every few seconds.
 ```bash
 gradle selfTest     # correctness: optimized path must match baseline checksum
 gradle bench        # allocation + timing report
-gradle packagedServer   # real dedicated server, mod installed from the jar
+gradle runPackagedServer  # real dedicated server, mod installed from the jar
 ```
 
 The benchmark fails the build when the optimized path allocates more than
