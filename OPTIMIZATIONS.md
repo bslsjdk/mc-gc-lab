@@ -173,33 +173,46 @@ the change that took the worst pause from 16 ms to 3 ms.
 
 ### Repeatability, and the default
 
-The same stack was measured four times end to end, on different CI runners:
+The same stack was measured five times end to end, on different CI runners:
 
 | run | baseline B/tick | optimized B/tick | drop | p99 change | GC total |
 | --- | --- | --- | --- | --- | --- |
 | `46306283102` (2 caches) | 860,280 | 629,163 | 26.73% | +2.4% | 45.0 → 22.0 ms |
 | `46309986740` (3 caches) | 883,967 | 639,738 | 27.63% | +14.0% | 54.0 → 12.0 ms |
 | `46311257715` (3 caches, default on) | 869,043 | 643,608 | 25.94% | +13.6% | 62.0 → 10.0 ms |
-| `46314891246` (4th run, same code) | 844,124 | 718,488 | 14.88% | +12.7% | 9.0 → 50.0 ms |
+| `46313738905` (+ parity test code) | 851,912 | 723,459 | 15.08% | +13.7% | 37.0 → 37.0 ms |
+| `46314891246` (same code as above) | 844,124 | 718,488 | 14.88% | +12.7% | 9.0 → 50.0 ms |
 
 The absolute bytes move by a few percent between runners — shared CI hardware — and
-the drop itself is not a constant either: 25.9–27.6% on three runs, then **14.88%** on
-the fourth with byte-identical optimization code. That spread is the honest width of
-the measurement, and it is why the number quoted anywhere above is a range with the
-runs listed, not one flattering figure.
+the drop is not a constant either: three runs landed at 25.9–27.6%, then two more at
+15.08% and 14.88%. That is the honest width of the measurement, and it is why the
+number quoted anywhere above is a range with every run listed, not one flattering
+figure.
 
-The GC column is worse than noisy, and the fourth run is the reason this section got
-rewritten: 9.0 → 50.0 ms, i.e. the optimized run collected **more** total pause time
-than the baseline. Nothing in the code changed between runs 3 and 4. The cause is
-sample size, not the cache: four to five young collections inside 2400 ticks on a
-shared runner is a handful of events, and one 17 ms collection landing inside the
-measured window swings the total by more than the whole optimization is worth. So the
-GC total is **not** a reliable per-run signal at this scale, and the earlier phrasing
-("always falls by more than three quarters") was overclaimed — three runs agreed, one
-did not, and three-out-of-four on n=4 is not a law.
+The two groups are not noise around one mean — they are two clusters, and the split is
+visible in a single phase rather than in the caches. In the 26–28% runs the optimized
+entity phase allocates 709–713 KB/tick; in the 15% runs it allocates 810 KB/tick,
+with the same code and the same hit rates (move 89.7–92.3%, create 86.2–89.1%,
+inflate 87.7–88.3%). Baseline entity allocation barely moved (958–994 KB/tick). So
+roughly 100 KB/tick of allocation appears in the entity phase of the optimized build
+only, and the caches are not the source — which means there is a second, unmeasured
+allocation site that some runs exercise and others do not. That is an open lead, not
+a resolved question, and it is the reason this document does not quote 27% as *the*
+result.
 
-What survives all four runs is the one thing that is a direct count rather than a
-timing: **bytes per tick falls, every run, by 15–28%**, with every cache above 87% hit
+The GC column is worse than noisy, and the last two runs are why this section got
+rewritten. Run 4 was a wash (37.0 → 37.0 ms), run 5 went the wrong way (9.0 →
+50.0 ms) — the optimized run collected **more** total pause time than the baseline,
+with code that had not changed. The cause is sample size, not the cache: three to
+seven young collections inside 2400 ticks on a shared runner is a handful of events,
+and one 17 ms collection landing inside the measured window swings the total by more
+than the whole optimization is worth. So the GC total is **not** a reliable per-run
+signal at this scale, and the earlier phrasing ("always falls by more than three
+quarters") was overclaimed — three runs agreed, two did not, and three-out-of-five is
+not a law.
+
+What survives all five runs is the one thing that is a direct count rather than a
+timing: **bytes per tick falls, every run, by 15–28%**, with every cache above 86% hit
 rate and every baseline cache cold. That is the result this document stands on. The
 GC pause numbers are reported because they are interesting, and flagged because they
 are not yet trustworthy: proving the tail needs longer runs and many more collections,
