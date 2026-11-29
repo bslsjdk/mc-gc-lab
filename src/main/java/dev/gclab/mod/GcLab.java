@@ -17,10 +17,15 @@ import net.neoforged.neoforge.event.server.ServerStartedEvent;
  * phase split is measured against actual vanilla work, not against an idle
  * server.
  *
- * <p>Two details keep the numbers meaningful: the time is pinned to midnight
- * because zombies summoned at noon burn to death and the entity phase would
- * silently shrink mid-run, and mob spawning stays off so the population does not
- * drift away from the count the run started with.
+ * <p>The load has to be *repeatable*, otherwise the A/B comparison is measuring
+ * two different servers. Three things broke that before: zombies summoned at
+ * y=80 in a normal world fell onto random terrain and died from fall damage at
+ * different times, daylight burned them, and natural spawning added mobs mid-run.
+ * So the CI world is superflat, the mobs are summoned standing on the surface,
+ * the time is pinned to midnight, fire tick and daylight cycle are off and mob
+ * spawning is disabled. Same seed plus same population means the entity tick
+ * count of two runs matches, which is the precondition for believing any
+ * percentage.
  */
 @Mod(GcLab.MOD_ID)
 public final class GcLab {
@@ -53,6 +58,9 @@ public final class GcLab {
     private static void driveLoad(MinecraftServer server) {
         int radius = Integer.getInteger("gclab.autotest.radius", 6);
         int entities = Integer.getInteger("gclab.autotest.entities", 200);
+        // Superflat surface sits at y=-61, so feet at -60 is a standing spawn:
+        // no fall, no lava, no cave, nothing that can quietly remove an entity.
+        double ground = Double.parseDouble(System.getProperty("gclab.autotest.ground", "-60"));
 
         System.out.println("[gclab] autotest: forceload radius=" + radius + " entities=" + entities);
         run(server, "forceload add -" + radius * 16 + " -" + radius * 16
@@ -61,20 +69,21 @@ public final class GcLab {
         run(server, "gamerule doMobSpawning false");
         run(server, "gamerule doDaylightCycle false");
         run(server, "gamerule doFireTick false");
+        run(server, "gamerule mobGriefing false");
         run(server, "time set midnight");
         run(server, "weather clear");
 
         for (int i = 0; i < entities; i++) {
             double x = (i % 20) * 2.5 - 25;
             double z = (i / 20) * 2.5 - 25;
-            run(server, "summon minecraft:zombie " + x + " 80 " + z
+            run(server, "summon minecraft:zombie " + x + " " + ground + " " + z
                     + " {PersistenceRequired:1b,NoAI:0b}");
         }
         System.out.println("[gclab] autotest: load issued");
 
-        // Start sampling only once the load exists, so the profile describes the
-        // steady state instead of the one-off summon burst.
-        AllocProfile.start();
+        // The allocation profile is started by TickAllocProbe after a warmup, so
+        // it describes the steady state instead of chunk generation and the
+        // summon burst.
     }
 
     private static void run(MinecraftServer server, String command) {
