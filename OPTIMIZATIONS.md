@@ -43,7 +43,20 @@ meaningless and it was reported as a failure, which is the correct outcome.
 
 ## Accepted
 
-### `voxelshape-move-cache` — 6.81% less allocation
+### Current stack — 26.73% less allocation
+
+Both caches enabled, real server, run `46306283102`:
+
+```
+baseline:  860,280 B/tick   entity calls=40000
+optimized: 629,163 B/tick   entity calls=40000
+drop: 26.73%   population drift: 0.00% (40000 vs 40000)
+move   cache: hits=7,584,446 misses=781,611 hitRate=90.6%
+create cache: hits=989,925   misses=129,787 hitRate=88.4%
+baseline caches: hits=0 misses=0 for both   (the flag really was off)
+```
+
+### `voxelshape-move-cache` — 6.81% less allocation on its own
 
 `VoxelShape#move(double, double, double)` with whole-block offsets.
 
@@ -53,7 +66,7 @@ asks the same floor block for the same offset once per entity per tick, and vani
 answers every one of them by building a fresh `ArrayVoxelShape`, three
 `OffsetDoubleList`s and the arrays behind them.
 
-Result on the real server:
+Result on the real server, this optimization alone, run `46304617673`:
 
 ```
 baseline:  840,560 B/tick   entity calls=40000
@@ -67,6 +80,30 @@ A shape is immutable, so returning an equal instance is the same value, not an
 approximation. The cache is per thread, direct-mapped, 8192 slots, and only serves
 whole-block offsets inside ±1024 — fractional offsets come from entity motion and
 never repeat, so they never pay for a lookup.
+
+### `shape-create-cache` — the rest of the 26.73%
+
+`Shapes.create(AABB)`, the second ranked allocation site at 8.8% of samples and
+**1,119,705** calls in 2400 ticks (about 466 per tick). Every call builds an
+`ArrayVoxelShape`, a `double[]` of coordinates and a `DoubleArrayList`. The boxes
+repeat heavily: an entity asks for its own bounding box, then the same box
+inflated, then the same box moved.
+
+Key is the six doubles of the `AABB` compared bit-for-bit, per thread, 4096
+direct-mapped slots. `AABB` is a value type, so an equal bit pattern is the same
+box — the cache cannot return a wrong shape for a different box, a collision only
+costs a miss.
+
+Measured effect: hit rate **88.4%** on 1.12M lookups per 2400 ticks, and the whole
+stack goes from 6.81% to 26.73% less allocation. That is far more than the 7.8%
+sample share suggested, which is consistent with `Shapes.create` being the
+allocator for a large part of the `ArrayVoxelShape` / `OffsetDoubleList` /
+`double[]` traffic attributed to other sites in the profile.
+
+This mixin is `require = 0` because it is an optimization, not a measurement: on a
+Minecraft version where the method signature differs it must stay out of the way
+rather than refuse to load. The counter inside it stays active in both A/B runs so
+the two runs still prove they did the same work; only the cache is behind the flag.
 
 ## Rejected, and why
 
@@ -95,15 +132,20 @@ actually drives every entity through; hooking it moved the entity phase from 9% 
 
 ## Open leads
 
-Ranked by measured sample count on the real server, for the next pass:
+Ranked by measured sample count on the real server, **after** both caches are on,
+for the next pass:
 
-| site | samples | calls | note |
-| --- | --- | --- | --- |
-| `Shapes.create(AABB)` | 8.8% | 1,119,705 | boxes repeat within a tick, cacheable |
-| `CubeVoxelShape.getCoords` | 6.5% | — | reached from `move`; mostly gone with the cache |
-| `InsideBlockEffectApplier$StepBasedCollector.flushStep` | 4.2% | — | `Object[]` per step batch |
-| `CollisionGetter.findSupportingBlock` | 4.1% | — | called from `Entity.checkSupportingBlock` |
-| `BlockPos.atY` | 2.7% | — | from `Entity.getOnPos`, one immutable pos per tick |
+| site | samples | note |
+| --- | --- | --- |
+| `CollisionGetter.findSupportingBlock` | 5.6% | called from `Entity.checkSupportingBlock`, was 3.7% before |
+| `AABB.inflate` | 5.1% | now the top plain-object allocator; produces a new AABB per call |
+| `BlockPos.atY` | 4.4% | from `Entity.getOnPos`, one immutable pos per tick |
+| `InsideBlockEffectApplier$StepBasedCollector.flushStep` | 4.2% | `Object[]` per step batch |
+| `CollisionGetter.lambda$getBlockCollisionsFromContext$0` | — | iterator lambda per collision scan |
+
+`VoxelShape.move` and `Shapes.create` are gone from the top of the optimized
+profile, which is the point: the cache did not just move the samples elsewhere in
+the same methods.
 
 The rule stays the same: count the calls first, then decide whether the site is
 cacheable. A high sample count can mean "called a million times with tiny objects"
