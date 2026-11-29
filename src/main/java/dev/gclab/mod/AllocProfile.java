@@ -8,6 +8,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import jdk.jfr.Recording;
+import jdk.jfr.consumer.RecordedClass;
+import jdk.jfr.consumer.RecordedEvent;
+import jdk.jfr.consumer.RecordingFile;
 
 /**
  * JFR-backed allocation profiler.
@@ -18,14 +22,15 @@ import java.util.Map;
  * {@code jdk.ObjectAllocationSample} answers it directly: every sample carries an
  * estimated weight in bytes, so summing weights per class gives the real ranking.
  *
- * <p>The recording is written to {@code gclab-alloc.jfr} and aggregated after the
- * server stops, so the profile itself costs the measured window nothing.
+ * <p>Sampling starts after the load has been created and stops right before the
+ * server halts, so the profile describes the steady state and costs the measured
+ * window almost nothing (500 samples per second, out-of-thread aggregation).
  */
 public final class AllocProfile {
 
     private static final int TOP = Integer.getInteger("gclab.profile.top", 25);
 
-    private static Object recording;
+    private static Recording recording;
     private static Path file;
 
     private AllocProfile() {}
@@ -36,13 +41,10 @@ public final class AllocProfile {
             file = Paths.get("gclab-alloc.jfr").toAbsolutePath();
             Files.deleteIfExists(file);
 
-            Class<?> recClass = Class.forName("jdk.jfr.Recording");
-            recording = recClass.getConstructor().newInstance();
-            Object setting = recClass.getMethod("enable", String.class).invoke(recording, "jdk.ObjectAllocationSample");
-            setting.getClass().getMethod("with", String.class, String.class)
-                    .invoke(setting, "throttle", "500/s");
-            recClass.getMethod("setToDisk", boolean.class).invoke(recording, true);
-            recClass.getMethod("start").invoke(recording);
+            recording = new Recording();
+            recording.enable("jdk.ObjectAllocationSample").with("throttle", "500/s");
+            recording.setToDisk(true);
+            recording.start();
             System.out.println("[gclab] JFR allocation sampling started -> " + file);
         } catch (Throwable t) {
             recording = null;
@@ -53,12 +55,12 @@ public final class AllocProfile {
     public static void stopAndReport() {
         if (recording == null) return;
         try {
-            Class<?> recClass = recording.getClass();
-            recClass.getMethod("stop").invoke(recording);
-            recClass.getMethod("dump", Path.class).invoke(recording, file);
-            recClass.getMethod("close").invoke(recording);
+            recording.stop();
+            recording.dump(file);
+            recording.close();
         } catch (Throwable t) {
             System.out.println("[gclab] JFR dump failed: " + t);
+            recording = null;
             return;
         }
         recording = null;
@@ -72,48 +74,28 @@ public final class AllocProfile {
         }
 
         Map<String, long[]> byClass = new HashMap<>();
-        long[] total = new long[1];
-        long[] samples = new long[1];
+        long total = 0;
+        long samples = 0;
 
         try {
-            Class<?> rfClass = Class.forName("jdk.jfr.consumer.RecordingFile");
-            java.lang.reflect.Constructor rfCtor = rfClass.getConstructor(Path.class);
-            Object rf = rfCtor.newInstance(file);
-            var hasMore = rfClass.getMethod("hasMoreEvents");
-            var readEvent = rfClass.getMethod("readEvent");
-            var evClass = Class.forName("jdk.jfr.consumer.RecordedEvent");
-            var getType = evClass.getMethod("getEventType");
-            var typeClass = Class.forName("jdk.jfr.consumer.RecordedEventType");
-            var getName = typeClass.getMethod("getName");
-            var getLong = evClass.getMethod("getLong", String.class);
-            var getValue = evClass.getMethod("getValue", String.class);
-            var rcClass = Class.forName("jdk.jfr.consumer.RecordedClass");
-            var rcName = rcClass.getMethod("getName");
-
-            while ((Boolean) hasMore.invoke(rf)) {
-                Object ev = readEvent.invoke(rf);
-                String name = (String) getName.invoke(getType.invoke(ev));
-                if (!"jdk.ObjectAllocationSample".equals(name)) continue;
-
-                Object cls = getValue.invoke(ev, "objectClass");
-                String clsName = cls == null ? "unknown" : (String) rcName.invoke(cls);
-                long weight = (Long) getLong.invoke(ev, "weight");
+            for (RecordedEvent ev : RecordingFile.readAllEvents(file)) {
+                if (!"jdk.ObjectAllocationSample".equals(ev.getEventType().getName())) continue;
+                RecordedClass cls = ev.getValue("objectClass");
+                String name = cls == null ? "unknown" : cls.getName();
+                long weight = ev.getLong("weight");
                 if (weight <= 0) continue;
-
-                byClass.computeIfAbsent(clsName, k -> new long[2]);
-                long[] slot = byClass.get(clsName);
+                long[] slot = byClass.computeIfAbsent(name, k -> new long[2]);
                 slot[0] += weight;
                 slot[1]++;
-                total[0] += weight;
-                samples[0]++;
+                total += weight;
+                samples++;
             }
-            rfClass.getMethod("close").invoke(rf);
         } catch (Throwable t) {
             System.out.println("[gclab] JFR read failed: " + t);
             return;
         }
 
-        if (total[0] == 0) {
+        if (total == 0) {
             System.out.println("[gclab] allocation profile empty");
             return;
         }
@@ -122,12 +104,12 @@ public final class AllocProfile {
         ranked.sort((a, b) -> Long.compare(b.getValue()[0], a.getValue()[0]));
 
         System.out.printf(Locale.ROOT,
-                "[gclab] alloc profile samples=%d estimated=%d B%n", samples[0], total[0]);
+                "[gclab] alloc profile samples=%d estimated=%d B%n", samples, total);
         int n = 0;
         for (Map.Entry<String, long[]> e : ranked) {
             if (++n > TOP) break;
             long bytes = e.getValue()[0];
-            long share = bytes * 1000 / total[0];
+            long share = bytes * 1000 / total;
             System.out.printf(Locale.ROOT,
                     "[gclab] alloc class #%d %s %d B %.1f%% samples=%d%n",
                     n, e.getKey(), bytes, share / 10.0, e.getValue()[1]);
