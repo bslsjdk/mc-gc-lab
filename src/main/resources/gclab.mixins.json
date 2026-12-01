@@ -11,7 +11,9 @@
     "ShapeCallCounterMixin",
     "ShapesCreateCounterMixin",
     "VoxelShapeMoveMixin",
-    "AabbInflateMixin"
+    "AabbInflateMixin",
+    "AabbExpandMixin",
+    "CubeVoxelShapeCoordsMixin"
   ],
   "injectors": {
     "defaultRequire": 1
