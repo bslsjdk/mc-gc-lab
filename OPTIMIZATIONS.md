@@ -319,6 +319,107 @@ finding and was a bug. `ServerLevel#tickNonPassenger` is the loop the server
 actually drives every entity through; hooking it moved the entity phase from 9% to
 94% of the tick.
 
+## Going one level down: why vanilla makes this much garbage
+
+The first three caches were aimed at *call sites*: they made `VoxelShape.move`,
+`Shapes.create` and `AABB.inflate` stop rebuilding values. The allocation profile
+says that was only half the story, because the biggest single source is not a
+call site at all — it is a data structure being rebuilt on every read.
+
+Ranked by sample count on the real server, baseline run, all three caches off:
+
+| rank | class | samples | what creates it |
+| --- | --- | --- | --- |
+| 1 | `AABB` | 9.7% | every box operation returns a new one |
+| 2 | `OffsetDoubleList` | 9.1% | **`CubeVoxelShape#getCoords`, one per call per axis** |
+| 3 | `Vec3` | 8.5% | entity motion |
+| 4 | `CubePointRange` | 6.8% | **same method, the range inside the offset list** |
+| 5 | `BlockPos` | 6.7% | positions |
+| 6 | `ArrayVoxelShape` | 5.7% | shape construction |
+
+Ranks 2 and 4 are one method. `CubeVoxelShape#getCoords` does
+`new OffsetDoubleList(this.shape.getCoords(axis), offset)` on **every call**, and
+collision scanning asks for the same axis of the same shape thousands of times per
+tick, uses the list, and throws it away. Together that is **15.9% of all allocation
+samples from a read path that has no reason to allocate at all** — the data it
+returns is a range plus a constant, both immutable.
+
+### `shape-coords-cache` — 99.4% hit rate, and it is not a coincidence
+
+Key is (shape identity, axis). Value is the `DoubleList` vanilla built. Nothing in
+vanilla writes through `DoubleList`, `CubePointRange` is a range over immutable data
+and `OffsetDoubleList` is that range plus an offset, so handing the same instance to
+several readers is handing them the same value.
+
+Measured: **4,622,455 hits / 27,587 misses = 99.4%** on the real server. That is the
+number that matters — this is not a hot spot with occasional reuse, it is a read
+path that asks the same question 167 times for every time the answer changes.
+
+### `aabb-expand-cache` — the same trick on the #1 class
+
+`AABB` is 9.7–14.1% of samples and `expandTowards` is one of the sites producing it:
+entity motion asks for the same box grown by the same vector every tick. Pure function
+of nine doubles, immutable result. Measured **80.8% hit rate on 1.8M lookups**.
+
+The zero-delta case is deliberately not cached: vanilla returns the receiver itself
+there and allocates nothing, so caching it would only add a lookup.
+
+### Memory: a memo table is not free, so shrink it and report it
+
+Every table is per-thread, and "per-thread" is where a cache quietly becomes a memory
+problem: 18 threads × a megabyte is 18 MB of resident heap on a device that may have
+2 GB. So the tables were **halved** (13→12, 12→11, 11→10 bits) and the footprint is now
+computed and printed instead of assumed:
+
+```
+[gclab] cache footprint per thread=535 KB threads=18 total_upper_bound=9 MB
+[gclab] heap peak_used=650 MB max=3996 MB (16% of max)
+```
+
+535 KB per thread across five tables, allocated lazily — a thread that never runs
+collision code never pays. Halving cost hit rate: `move` went 91.0% → 82.2%,
+`create` 88.4% → 80.2%, `inflate` 87.7% → 79.4%, and the total drop on the superflat rig
+came out at 24.08% in the same run — inside the 15–28% band this document already
+established, so the smaller tables did not cost measurable throughput. `coords` barely
+noticed at 99.4%.
+
+### Real generated terrain: the first run where p99 improved
+
+Every earlier A/B ran on superflat, where every block is a full cube. That is the
+right world for counting allocation and the wrong world for finding out what the mod
+does to a player's world. So a fourth CI job generates a normal world (fixed seed,
+structures on) and force-loads outward ring by ring while measuring — ring 7 through
+ring 16, one every 150 ticks, 33×33 chunks by the end. Chunk generation keeps running
+through the measured window instead of finishing during warmup.
+
+Run `46657897206`, roam job, 2400 measured ticks each:
+
+| metric | baseline | optimized | |
+| --- | --- | --- | --- |
+| allocation | 515,113 B/tick | 452,124 B/tick | **-12.23%** |
+| tick p99 | 4.23 ms | 3.10 ms | **-26.7%** |
+| tick p50 | 1.75 ms | 1.58 ms | -9.7% |
+| tick max | 7.86 ms | 9.95 ms | +27% |
+| chunk_gen | 108,979 B/tick | 109,336 B/tick | 0.33% drift (same work) |
+| GC total | 36.0 ms | 37.0 ms | wash |
+
+Two things worth saying plainly:
+
+- **p99 fell by a quarter on real terrain, and this is the first run where it did.**
+  On superflat p99 got slightly worse every time. The difference is what the tick is
+  doing: on flat ground the caches are pure lookup cost with little to save, while
+  generating terrain is exactly the workload that hammers `getCoords` and
+  `expandTowards`. The `coords` cache at 99.4% is the likely reason.
+- **The drop is smaller here (12.2%) than on superflat (24–28%).** Real terrain spends
+  more of the tick in chunk generation, which runs on worker threads and is untouched
+  by these caches. That is an honest limit of what this approach can reach, and it
+  points at where the next work is: the generator side, not the collision side.
+- `chunk_gen` drift of 0.33% is the control: both runs generated the same amount of
+  terrain, so the comparison is not measuring two different worlds.
+
+The GC total is a wash again, which is consistent with everything above: at this
+sample size it is noise, and it is not being quoted as a result.
+
 ## Open leads
 
 Ranked by measured sample count on the real server, **after** both caches are on,
