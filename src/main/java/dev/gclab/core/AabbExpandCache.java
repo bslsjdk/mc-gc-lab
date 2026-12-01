@@ -21,7 +21,7 @@ import net.minecraft.world.phys.AABB;
  */
 public final class AabbExpandCache {
 
-    private static final int BITS = Integer.getInteger("gclab.cache.aabbExpandBits", 12);
+    private static final int BITS = Integer.getInteger("gclab.cache.aabbExpandBits", 11);
     private static final int SIZE = 1 << BITS;
     private static final int MASK = SIZE - 1;
 
@@ -105,5 +105,16 @@ public final class AabbExpandCache {
         long rate = total == 0 ? 0 : h * 1000 / total;
         System.out.println("[gclab] aabb expand cache hits=" + h + " misses=" + m
                 + " hitRate=" + (rate / 10) + "." + (rate % 10) + "%");
+    }
+
+    /**
+     * Heap this cache holds per thread, in bytes.
+     *
+     * <p>Reported because a memo table is not free memory: it trades allocation
+     * churn for resident bytes, and the whole point of this mod is a smaller
+     * footprint on a small heap. Numbers here, not adjectives.
+     */
+    public static long footprintBytes() {
+        return (long) key.length * 8 + (long) used.length + (long) value.length * 8;
     }
 }
