@@ -135,6 +135,8 @@ jobs:
               'move': r'shape move cache hits=(\d+) misses=(\d+)',
               'create': r'shape create cache hits=(\d+) misses=(\d+)',
               'inflate': r'aabb inflate cache hits=(\d+) misses=(\d+)',
+              'coords': r'shape coords cache hits=(\d+) misses=(\d+)',
+              'expand': r'aabb expand cache hits=(\d+) misses=(\d+)',
           }
           for name, pat in patterns.items():
               m = re.search(pat, text)
@@ -156,6 +158,8 @@ jobs:
           grep -q '\[gclab\] optimize registered: voxelshape-move-cache' optimized.log
           grep -q '\[gclab\] optimize registered: shape-create-cache' optimized.log
           grep -q '\[gclab\] optimize registered: aabb-inflate-cache' optimized.log
+          grep -q '\[gclab\] optimize registered: shape-coords-cache' optimized.log
+          grep -q '\[gclab\] optimize registered: aabb-expand-cache' optimized.log
           grep -q '\[gclab\] autotest: load issued' optimized.log
           grep -q '\[gclab\] warmup finished, measuring starts now' optimized.log
           grep -q '\[gclab\] stopping server:' optimized.log
@@ -169,6 +173,8 @@ jobs:
               'move': (r'shape move cache hits=(\d+) misses=(\d+) hitRate=([\d.]+)%', 100000),
               'create': (r'shape create cache hits=(\d+) misses=(\d+) hitRate=([\d.]+)%', 10000),
               'inflate': (r'aabb inflate cache hits=(\d+) misses=(\d+) hitRate=([\d.]+)%', 10000),
+              'coords': (r'shape coords cache hits=(\d+) misses=(\d+) hitRate=([\d.]+)%', 10000),
+              'expand': (r'aabb expand cache hits=(\d+) misses=(\d+) hitRate=([\d.]+)%', 10000),
           }
           for name, (pat, floor) in floors.items():
               m = re.search(pat, text)
@@ -283,6 +289,145 @@ jobs:
   # and requires the world fingerprint of the baseline and the optimized run to be
   # byte-identical: same entity, same block, same onGround, same bounding box to
   # the millimetre.
+  roam:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.2.0'
+
+      - name: Build jar and prepare run directory (real terrain)
+        run: |
+          set -euo pipefail
+          gradle --no-daemon build -x test
+          mkdir -p run/mods
+          rm -f run/mods/*.jar
+          jar=$(find build/libs -maxdepth 1 -name 'gclab-*.jar' ! -name '*-sources.jar' -print -quit)
+          test -n "$jar"
+          cp "$jar" run/mods/
+          # A normal world, not superflat: real terrain, real biome-dependent
+          # block shapes, real structure generation. Same seed both runs.
+          cat > run/server.properties <<'PROPS'
+          pause-when-empty-seconds=0
+          sync-chunk-writes=false
+          view-distance=8
+          simulation-distance=8
+          spawn-protection=0
+          max-tick-time=-1
+          online-mode=false
+          level-seed=1337
+          level-type=minecraft\:normal
+          generate-structures=true
+          difficulty=normal
+          PROPS
+          sed -i 's/^ *//' run/server.properties
+
+      - name: Baseline roam (optimizations off)
+        run: |
+          set -euo pipefail
+          rm -rf run/world
+          timeout 1700 gradle --no-daemon runPackagedServer \
+            -PgclabStopTicks=2400 -PgclabWarmupTicks=400 -PgclabAutotest=true \
+            -PgclabMaxWall=1200 -PgclabProfile=true -PgclabRoam=true \
+            -PgclabOptimize=false 2>&1 | tee roam-baseline.log
+          grep -q '\[gclab\] roam: rings' roam-baseline.log
+          grep -q '\[gclab\] roam: ring 16 forceloaded' roam-baseline.log
+          grep -q '\[gclab\] warmup finished, measuring starts now' roam-baseline.log
+          grep -q '\[gclab\] stopping server:' roam-baseline.log
+
+      - name: Optimized roam (optimizations on)
+        run: |
+          set -euo pipefail
+          rm -rf run/world
+          timeout 1700 gradle --no-daemon runPackagedServer \
+            -PgclabStopTicks=2400 -PgclabWarmupTicks=400 -PgclabAutotest=true \
+            -PgclabMaxWall=1200 -PgclabProfile=true -PgclabRoam=true \
+            -PgclabOptimize=true 2>&1 | tee roam-optimized.log
+          grep -q '\[gclab\] roam: ring 16 forceloaded' roam-optimized.log
+          grep -q '\[gclab\] optimize flag=true' roam-optimized.log
+          grep -q '\[gclab\] stopping server:' roam-optimized.log
+
+      - name: Compare roam allocation
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re, sys
+
+          def read(p):
+              return open(p, encoding='utf8', errors='replace').read()
+
+          def summary(p):
+              t = read(p)
+              m = re.search(r'\[gclab\] summary ticks=(\d+) avg=(\d+) B/tick .*?'
+                            r'chunk_gen=(\d+)B level_tick=(\d+)B '
+                            r'ticktime n=\d+ p50=([\d.]+)ms p99=([\d.]+)ms max=([\d.]+)ms '
+                            r'gc_pauses=(\d+) gc_total=([\d.]+)ms', t)
+              if not m:
+                  print(p + ': no summary line'); sys.exit(1)
+              return dict(ticks=int(m.group(1)), avg=int(m.group(2)),
+                          chunk=int(m.group(3)), level=int(m.group(4)),
+                          p50=float(m.group(5)), p99=float(m.group(6)),
+                          max=float(m.group(7)), gcn=int(m.group(8)), gc=float(m.group(9)))
+
+          b = summary('roam-baseline.log')
+          o = summary('roam-optimized.log')
+          print('baseline  ' + str(b))
+          print('optimized ' + str(o))
+
+          if b['ticks'] != o['ticks']:
+              print('different measured tick counts: A/B is void'); sys.exit(1)
+
+          # Same work check: chunk generation is the load in this job, so the two
+          # runs must have generated a comparable number of chunks.
+          drift = abs(b['chunk'] - o['chunk']) * 100.0 / max(b['chunk'], 1)
+          print('chunk_gen drift: %.2f%% (%d vs %d)' % (drift, b['chunk'], o['chunk']))
+          if drift > 5.0:
+              print('the two runs generated different amounts of terrain: A/B is void')
+              sys.exit(1)
+
+          drop = (b['avg'] - o['avg']) * 100.0 / b['avg']
+          print('roam drop: %.2f%%' % drop)
+          print('roam p99: %.2f -> %.2f ms (%+.1f%%)'
+                % (b['p99'], o['p99'], (o['p99'] - b['p99']) * 100.0 / b['p99']))
+          print('roam gc total: %.1f -> %.1f ms' % (b['gc'], o['gc']))
+          if drop < 1.0:
+              print('improvement below 1%: not accepted as an optimization'); sys.exit(1)
+          if o['p99'] > b['p99'] * 1.25:
+              print('p99 regressed beyond the gate'); sys.exit(1)
+          print('accepted: %.2f%% less allocation on real generated terrain' % drop)
+
+          text = read('roam-optimized.log')
+          for name, pat, floor in [
+              ('move', r'shape move cache hits=(\d+)', 10000),
+              ('create', r'shape create cache hits=(\d+)', 1000),
+              ('inflate', r'aabb inflate cache hits=(\d+)', 1000),
+              ('coords', r'shape coords cache hits=(\d+)', 1000),
+              ('expand', r'aabb expand cache hits=(\d+)', 1000)]:
+              m = re.search(pat, text)
+              if not m:
+                  print(name + ' cache never reported'); sys.exit(1)
+              hits = int(m.group(1))
+              print('%s cache hits=%d' % (name, hits))
+              if hits < floor:
+                  print(name + ' cache barely served on real terrain'); sys.exit(1)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: roam-logs
+          path: |
+            roam-baseline.log
+            roam-optimized.log
+          if-no-files-found: ignore
+
   parity:
     runs-on: ubuntu-latest
     timeout-minutes: 90
