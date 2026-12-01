@@ -23,9 +23,7 @@
  *
  * The fix is not a faster instruction sequence, it is fewer crossings: a tick has
  * thousands of entities resolving against the same box set, so one call resolves
- * the whole batch and the boundary cost is divided by the batch size. The batch
- * entry point below is the one the game-side code should use; the single-entity
- * entry point exists only for the parity harness.
+ * the whole batch and the boundary cost is divided by the batch size.
  *
  * WHY JNI AND NOT FFM
  * -------------------
@@ -34,8 +32,8 @@
  * one call per batch. The jar ships a plain JNI library per platform and loads it
  * with System.load.
  *
- * CONTRACT (identical in Java reference, scalar C, AVX2 and NEON)
- * --------------------------------------------------------------
+ * THE CONTRACT, AND THE TWO PLACES WHERE "OBVIOUSLY EQUIVALENT" IS WRONG
+ * ---------------------------------------------------------------------
  *   mins[axis*stride + i], maxs[axis*stride + i]   box i on that axis
  *   entmin[b*3 + a], entmax[b*3 + a]               entity b's own box
  *   motion[b*3 + a], out[b*3 + a]                  entity b's motion and result
@@ -46,18 +44,29 @@
  *     for each box i that strictly overlaps entity b on o1 and o2:
  *       if mv > 0: cand = mins[a][i] - entmax[b][a]; keep if cand >= -EPS and cand < mv
  *       if mv < 0: cand = maxs[a][i] - entmin[b][a]; keep if cand <= +EPS and cand > mv
- *     out[b][a] = mv
+ *     out[b][a] = mv, with a zero result normalised to +0.0
  *
- * The vector paths seed the reduction with mv itself, so "no candidate" is a no-op
- * instead of a sentinel that has to be filtered out afterwards. That detail is not
- * cosmetic: an earlier version used +-1e300 as a sentinel and then merged it with
- * mv, which silently clipped an infinite motion down to 1e300. The self test caught
- * it on the first CI run, which is why the self test runs before any library is
- * accepted.
+ * Two details in that contract are not cosmetic, and both were found by the self
+ * test disagreeing with the reference rather than by reasoning:
+ *
+ * 1. ZERO SIGN. IEEE says +0.0 == -0.0, so "the minimum candidate" is not a
+ *    well-defined value when both appear: a sequential scan keeps whichever it met
+ *    first, a vector reduction keeps whichever the blend order favours. Both are
+ *    defensible and they disagree. The contract therefore pins the answer: a
+ *    clipped motion that lands on zero is +0.0, in every implementation.
+ *
+ * 2. DIRECTION FLIP. The reference chooses its direction from the *running* value,
+ *    exactly like the game's own loop. A candidate that lands slightly on the far
+ *    side of zero (an entity already embedded in a face, within EPS) flips the sign,
+ *    and every later box is then evaluated the other way. A vector reduction
+ *    evaluates all boxes against one direction, so it cannot follow that flip.
+ *    Rather than redefine the semantics and hope nothing notices, the vector path
+ *    detects the crossing and redoes that single axis with the scalar loop. The
+ *    fallback IS the reference, so parity holds by construction; it only triggers
+ *    for entities already stuck inside a shape, which is rare.
  *
  * Everything is add/sub/compare/min/max with -ffp-contract=off, so no FMA
- * contraction and no reassociation can move a bit: the vector path is bit
- * identical to the reference, not merely close.
+ * contraction and no reassociation can move a bit.
  *
  * No allocation, no exceptions, no global mutable state, no threads.
  */
@@ -78,12 +87,25 @@
 #  define GCLAB_ARM 1
 #endif
 
-#define GCLAB_ABI 4
+#define GCLAB_ABI 5
 #define GCLAB_EPS 1.0e-7
 
 #define PATH_SCALAR 1
 #define PATH_AVX2 2
 #define PATH_NEON 4
+
+/* A clipped motion that lands on zero is always reported as +0.0; see note 1. */
+static double norm_zero(double v) { return v == 0.0 ? 0.0 : v; }
+
+/*
+ * How often the vector path had to hand an axis back to the scalar loop (note 2).
+ * Exposed so a benchmark can report it instead of hiding it: if this number is a
+ * large fraction of calls, the vector path is not doing the work it appears to do
+ * and the design needs another look.
+ */
+static unsigned long gclab_flip_fallbacks;
+
+unsigned long gclab_fallback_count(void) { return gclab_flip_fallbacks; }
 
 /* ------------------------------------------------------------ capability */
 
@@ -169,17 +191,13 @@ static double clamp_axis_scalar(const double *mins, const double *maxs, long str
     const double *mn_2 = mins + (long) o2 * stride;
     const double *mx_2 = maxs + (long) o2 * stride;
 
-    if (mv > 0.0) {
-        for (long i = 0; i < n; i++) {
-            if (!(lo1 < mx_1[i] && hi1 > mn_1[i])) continue;
-            if (!(lo2 < mx_2[i] && hi2 > mn_2[i])) continue;
+    for (long i = 0; i < n; i++) {
+        if (!(lo1 < mx_1[i] && hi1 > mn_1[i])) continue;
+        if (!(lo2 < mx_2[i] && hi2 > mn_2[i])) continue;
+        if (mv > 0.0) {
             double cand = mn_a[i] - emax_a;
             if (cand >= -GCLAB_EPS && cand < mv) mv = cand;
-        }
-    } else if (mv < 0.0) {
-        for (long i = 0; i < n; i++) {
-            if (!(lo1 < mx_1[i] && hi1 > mn_1[i])) continue;
-            if (!(lo2 < mx_2[i] && hi2 > mn_2[i])) continue;
+        } else if (mv < 0.0) {
             double cand = mx_a[i] - emin_a;
             if (cand <= GCLAB_EPS && cand > mv) mv = cand;
         }
@@ -203,7 +221,7 @@ static double clamp_axis_avx2(const double *mins, const double *maxs, long strid
     const double *mn_2 = mins + (long) o2 * stride;
     const double *mx_2 = maxs + (long) o2 * stride;
 
-    /* NaN, +0 and -0 all take the "nothing moves" path, exactly like the scalar loop. */
+    /* NaN, +0 and -0 all mean "nothing moves", exactly like the scalar loop. */
     if (!(mv > 0.0) && !(mv < 0.0)) return mv;
 
     const __m256d lo1 = _mm256_set1_pd(entmin[o1]);
@@ -214,11 +232,11 @@ static double clamp_axis_avx2(const double *mins, const double *maxs, long strid
     const __m256d emin_a_v = _mm256_set1_pd(emin_a);
     const __m256d neg_eps = _mm256_set1_pd(-GCLAB_EPS);
     const __m256d pos_eps = _mm256_set1_pd(GCLAB_EPS);
-    /* Seeding with mv makes "no candidate" a no-op instead of a sentinel to clean up. */
     const __m256d seed = _mm256_set1_pd(mv);
 
     __m256d best_pos = seed;
     __m256d best_neg = seed;
+    __m256d flip = _mm256_setzero_pd();
 
     long i = 0;
     for (; i + 4 <= n; i += 4) {
@@ -236,12 +254,18 @@ static double clamp_axis_avx2(const double *mins, const double *maxs, long strid
         __m256d cpos = _mm256_sub_pd(_mm256_loadu_pd(mn_a + i), emax_a_v);
         __m256d cneg = _mm256_sub_pd(_mm256_loadu_pd(mx_a + i), emin_a_v);
 
-        /* NaN candidates fail both comparisons, so they can never enter the reduction. */
         __m256d pv = _mm256_and_pd(ok, _mm256_cmp_pd(cpos, neg_eps, _CMP_GE_OQ));
         __m256d nv = _mm256_and_pd(ok, _mm256_cmp_pd(cneg, pos_eps, _CMP_LE_OQ));
 
         best_pos = _mm256_min_pd(best_pos, _mm256_blendv_pd(seed, cpos, pv));
         best_neg = _mm256_max_pd(best_neg, _mm256_blendv_pd(seed, cneg, nv));
+
+        /* Note 2: a candidate in [-EPS, 0) changes the direction the reference
+           would use for every later box. Flag exactly those, so a plain
+           overlapping box (cand < -EPS, rejected by the filter anyway) does not
+           trigger a needless fallback. */
+        flip = _mm256_or_pd(flip, _mm256_and_pd(pv, _mm256_cmp_pd(cpos, _mm256_setzero_pd(), _CMP_LT_OQ)));
+        flip = _mm256_or_pd(flip, _mm256_and_pd(nv, _mm256_cmp_pd(cneg, _mm256_setzero_pd(), _CMP_GT_OQ)));
     }
 
     double tmp[4];
@@ -255,6 +279,10 @@ static double clamp_axis_avx2(const double *mins, const double *maxs, long strid
     if (tmp[1] > neg) neg = tmp[1];
     if (tmp[2] > neg) neg = tmp[2];
     if (tmp[3] > neg) neg = tmp[3];
+    _mm256_storeu_pd(tmp, flip);
+    int crossed = (tmp[0] != 0.0) || (tmp[1] != 0.0) || (tmp[2] != 0.0) || (tmp[3] != 0.0);
+
+    if (crossed) { gclab_flip_fallbacks++; return clamp_axis_scalar(mins, maxs, stride, n, a, entmin, entmax, mv); }
 
     if (mv > 0.0) {
         if (pos < mv) mv = pos;
@@ -303,10 +331,12 @@ static double clamp_axis_neon(const double *mins, const double *maxs, long strid
     const float64x2_t emin_a_v = vdupq_n_f64(emin_a);
     const float64x2_t neg_eps = vdupq_n_f64(-GCLAB_EPS);
     const float64x2_t pos_eps = vdupq_n_f64(GCLAB_EPS);
+    const float64x2_t zero = vdupq_n_f64(0.0);
     const float64x2_t seed = vdupq_n_f64(mv);
 
     float64x2_t best_pos = seed;
     float64x2_t best_neg = seed;
+    uint64x2_t crossed = vdupq_n_u64(0);
 
     long i = 0;
     for (; i + 2 <= n; i += 2) {
@@ -327,6 +357,14 @@ static double clamp_axis_neon(const double *mins, const double *maxs, long strid
 
         best_pos = vminq_f64(best_pos, p);
         best_neg = vmaxq_f64(best_neg, q);
+
+        crossed = vorrq_u64(crossed, vandq_u64(vandq_u64(ok, vcgeq_f64(cpos, neg_eps)), vcltq_f64(cpos, zero)));
+        crossed = vorrq_u64(crossed, vandq_u64(vandq_u64(ok, vcleq_f64(cneg, pos_eps)), vcgtq_f64(cneg, zero)));
+    }
+
+    if (vgetq_lane_u64(crossed, 0) || vgetq_lane_u64(crossed, 1)) {
+        gclab_flip_fallbacks++;
+        return clamp_axis_scalar(mins, maxs, stride, n, a, entmin, entmax, mv);
     }
 
     double pt[2], qt[2];
@@ -385,7 +423,7 @@ long gclab_clamp_soa(const double *mins, const double *maxs, long stride, long n
     path = resolve_path(path);
     int hits = 0;
     for (int a = 0; a < 3; a++) {
-        double mv = clamp_axis(mins, maxs, stride, n, a, entmin, entmax, motion[a], path);
+        double mv = norm_zero(clamp_axis(mins, maxs, stride, n, a, entmin, entmax, motion[a], path));
         out[a] = mv;
         if (mv != motion[a]) hits++;
     }
@@ -411,7 +449,7 @@ long gclab_clamp_batch(const double *mins, const double *maxs, long stride, long
         const double *mov = motion + b * 3;
         double *res = out + b * 3;
         for (int a = 0; a < 3; a++) {
-            double mv = clamp_axis(mins, maxs, stride, n, a, emin, emax, mov[a], path);
+            double mv = norm_zero(clamp_axis(mins, maxs, stride, n, a, emin, emax, mov[a], path));
             res[a] = mv;
             if (mv != mov[a]) hits++;
         }
@@ -442,6 +480,11 @@ JNIEXPORT jint JNICALL FN(runtimePaths0)(JNIEnv *env, jclass cls) {
 JNIEXPORT jstring JNICALL FN(buildInfo0)(JNIEnv *env, jclass cls) {
     (void) cls;
     return (*env)->NewStringUTF(env, gclab_build_info());
+}
+
+JNIEXPORT jlong JNICALL FN(fallbackCount0)(JNIEnv *env, jclass cls) {
+    (void) env; (void) cls;
+    return (jlong) gclab_fallback_count();
 }
 
 JNIEXPORT jint JNICALL FN(clampSoa0)(JNIEnv *env, jclass cls,
