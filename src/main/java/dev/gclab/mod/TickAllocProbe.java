@@ -58,6 +58,8 @@ public final class TickAllocProbe {
     private static long windowBytes;
     private static long windowTicks;
     private static long peakBytes;
+    private static long peakHeapBytes;
+    private static long maxHeapBytes;
     private static long totalBytes;
     private static long totalTicks;
     private static int stopAfterTicks;
@@ -85,6 +87,7 @@ public final class TickAllocProbe {
         maxWallMillis = Integer.getInteger("gclab.maxWall", 0) * 1000L;
         startedAt = System.currentTimeMillis();
         warm = warmupTicks <= 0;
+        maxHeapBytes = Runtime.getRuntime().maxMemory();
         Phases.setActive(true);
         TickTimes.install();
         Opt.report();
@@ -140,6 +143,17 @@ public final class TickAllocProbe {
         AabbInflateCache.report();
         CoordsCache.report();
         AabbExpandCache.report();
+        long foot = ShapeMoveCache.footprintBytes() + ShapeCreateCache.footprintBytes()
+                + AabbInflateCache.footprintBytes() + CoordsCache.footprintBytes()
+                + AabbExpandCache.footprintBytes();
+        System.out.println("[gclab] cache footprint per thread=" + (foot / 1024) + " KB"
+                + " threads=" + Thread.getAllStackTraces().size()
+                + " total_upper_bound=" + (foot * Thread.getAllStackTraces().size() / (1024 * 1024)) + " MB"
+                + " (per-thread tables, allocated lazily)");
+        System.out.printf(Locale.ROOT,
+                "[gclab] heap peak_used=%d MB max=%d MB (%.0f%% of max)%n",
+                peakHeapBytes / (1024 * 1024), maxHeapBytes / (1024 * 1024),
+                maxHeapBytes == 0 ? 0.0 : peakHeapBytes * 100.0 / maxHeapBytes);
         Counters.report();
         AllocProfile.stopAndReport();
         System.out.println("[gclab] stopped");
@@ -176,6 +190,8 @@ public final class TickAllocProbe {
         totalBytes += tickBytes;
         totalTicks++;
         if (tickBytes > peakBytes) peakBytes = tickBytes;
+        long used = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
+        if (used > peakHeapBytes) peakHeapBytes = used;
         TickTimes.record(tickNanos);
 
         if (windowTicks >= REPORT_EVERY) {
