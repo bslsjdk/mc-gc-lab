@@ -33,6 +33,7 @@ neoForge {
             // parity job exercises stairs, slabs, fences, walls and fluids instead
             // of a world made entirely of full cubes.
             systemProperty 'gclab.autotest.terrain', findProperty('gclabTerrain') ?: 'false'
+            systemProperty 'gclab.autotest.roam', findProperty('gclabRoam') ?: 'false'
             systemProperty 'gclab.autotest.entities', findProperty('gclabEntities') ?: '200'
             systemProperty 'gclab.autotest.radius', findProperty('gclabRadius') ?: '6'
             systemProperty 'gclab.ffm', findProperty('gclabFfm') ?: 'false'
