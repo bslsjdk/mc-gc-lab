@@ -115,6 +115,77 @@ public final class Clamp {
         return hits;
     }
 
+    // ------------------------------------------------------------------ batch
+
+    /**
+     * Java reference for the batch shape: every entity resolved against the same
+     * box set, one after another, exactly as the native batch entry point does.
+     */
+    public static int referenceBatch(double[] mins, double[] maxs, int stride, int n,
+                                     double[] entmin, double[] entmax,
+                                     double[] motion, double[] out, int batch) {
+        javaCalls++;
+        int hits = 0;
+        for (int b = 0; b < batch; b++) {
+            int base = b * 3;
+            for (int a = 0; a < 3; a++) {
+                int o1 = (a + 1) % 3;
+                int o2 = (a + 2) % 3;
+                double lo1 = entmin[base + o1], hi1 = entmax[base + o1];
+                double lo2 = entmin[base + o2], hi2 = entmax[base + o2];
+                double eminA = entmin[base + a], emaxA = entmax[base + a];
+                int bA = a * stride, b1 = o1 * stride, b2 = o2 * stride;
+                double mv = motion[base + a];
+
+                if (mv > 0.0) {
+                    for (int i = 0; i < n; i++) {
+                        if (!(lo1 < maxs[b1 + i] && hi1 > mins[b1 + i])) continue;
+                        if (!(lo2 < maxs[b2 + i] && hi2 > mins[b2 + i])) continue;
+                        double cand = mins[bA + i] - emaxA;
+                        if (cand >= -EPS && cand < mv) mv = cand;
+                    }
+                } else if (mv < 0.0) {
+                    for (int i = 0; i < n; i++) {
+                        if (!(lo1 < maxs[b1 + i] && hi1 > mins[b1 + i])) continue;
+                        if (!(lo2 < maxs[b2 + i] && hi2 > mins[b2 + i])) continue;
+                        double cand = maxs[bA + i] - eminA;
+                        if (cand <= EPS && cand > mv) mv = cand;
+                    }
+                }
+                if (mv != motion[base + a]) hits++;
+                out[base + a] = mv;
+            }
+        }
+        return hits;
+    }
+
+    /** Native batch when available, reference otherwise. */
+    public static int clampBatch(double[] mins, double[] maxs, int stride, int n,
+                                 double[] entmin, double[] entmax,
+                                 double[] motion, double[] out, int batch) {
+        if (!NativeKernel.loaded()) {
+            nativeFallbacks++;
+            return referenceBatch(mins, maxs, stride, n, entmin, entmax, motion, out, batch);
+        }
+        int hits = NativeKernel.clampBatch0(mins, maxs, stride, n, entmin, entmax, motion, out, batch, 0);
+        if (hits < 0) {
+            nativeFallbacks++;
+            return referenceBatch(mins, maxs, stride, n, entmin, entmax, motion, out, batch);
+        }
+        nativeCalls++;
+        return hits;
+    }
+
+    /** Forces the native batch path, for the parity harness. Returns -1 if unavailable. */
+    public static int clampBatchNative(double[] mins, double[] maxs, int stride, int n,
+                                       double[] entmin, double[] entmax,
+                                       double[] motion, double[] out, int batch, int path) {
+        if (!NativeKernel.loaded()) return -1;
+        int hits = NativeKernel.clampBatch0(mins, maxs, stride, n, entmin, entmax, motion, out, batch, path);
+        if (hits >= 0) nativeCalls++;
+        return hits;
+    }
+
     public static void report() {
         System.out.println("[gclab] clamp calls java=" + javaCalls
                 + " native=" + nativeCalls + " fallback=" + nativeFallbacks
