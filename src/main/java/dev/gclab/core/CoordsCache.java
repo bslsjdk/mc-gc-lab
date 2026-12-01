@@ -100,6 +100,6 @@ public final class CoordsCache {
      * footprint on a small heap. Numbers here, not adjectives.
      */
     public static long footprintBytes() {
-        return (long) keyShape.length * 8 + (long) keyAxis.length + (long) value.length * 8;
+        return (long) SIZE * 17;
     }
 }
