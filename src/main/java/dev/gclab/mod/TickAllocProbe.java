@@ -5,6 +5,8 @@ import dev.gclab.core.Counters;
 import dev.gclab.core.Opt;
 import dev.gclab.core.Phases;
 import dev.gclab.core.AabbInflateCache;
+import dev.gclab.core.AabbExpandCache;
+import dev.gclab.core.CoordsCache;
 import dev.gclab.core.ShapeCreateCache;
 import dev.gclab.core.ShapeMoveCache;
 import dev.gclab.core.WorldFingerprint;
@@ -136,6 +138,8 @@ public final class TickAllocProbe {
         ShapeMoveCache.report();
         ShapeCreateCache.report();
         AabbInflateCache.report();
+        CoordsCache.report();
+        AabbExpandCache.report();
         Counters.report();
         AllocProfile.stopAndReport();
         System.out.println("[gclab] stopped");
