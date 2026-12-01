@@ -28,7 +28,7 @@ public final class NativeKernel {
     public static final String LIB_PROPERTY = "gclab.native.lib";
 
     /** ABI this Java side was compiled against. The C side reports the same number. */
-    public static final int EXPECTED_ABI = 3;
+    public static final int EXPECTED_ABI = 4;
 
     public static final int PATH_SCALAR = 1;
     public static final int PATH_AVX2 = 2;
@@ -236,4 +236,19 @@ public final class NativeKernel {
                                              java.nio.ByteBuffer entmin, java.nio.ByteBuffer entmax,
                                              java.nio.ByteBuffer motion, java.nio.ByteBuffer out,
                                              int path);
+
+    /**
+     * Batch entry: {@code batch} entities against one box set in a single crossing.
+     *
+     * <p>This is the one that can actually beat the JIT. A JNI call costs about
+     * 150 ns of boundary work (six array pins plus the transition); clamping 8..64
+     * boxes costs 30..100 ns. Resolving one entity per call therefore loses no
+     * matter how good the vector code is -- measured at 0.17x. A tick resolves
+     * thousands of entities against the same neighbourhood, so one call per batch
+     * divides that boundary cost by the batch size.
+     */
+    public static native int clampBatch0(double[] mins, double[] maxs, int stride, int n,
+                                         double[] entmin, double[] entmax,
+                                         double[] motion, double[] out,
+                                         int batch, int path);
 }
