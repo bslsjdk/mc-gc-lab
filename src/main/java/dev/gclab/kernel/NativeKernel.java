@@ -28,7 +28,7 @@ public final class NativeKernel {
     public static final String LIB_PROPERTY = "gclab.native.lib";
 
     /** ABI this Java side was compiled against. The C side reports the same number. */
-    public static final int EXPECTED_ABI = 4;
+    public static final int EXPECTED_ABI = 5;
 
     public static final int PATH_SCALAR = 1;
     public static final int PATH_AVX2 = 2;
@@ -217,6 +217,19 @@ public final class NativeKernel {
     private static native int runtimePaths0();
 
     private static native String buildInfo0();
+
+    /**
+     * How many axes the vector path had to hand back to the scalar loop because a
+     * candidate crossed zero and would have flipped the direction. Reported, not
+     * hidden: if this is a large fraction of calls, the vector path is not doing the
+     * work it appears to do.
+     */
+    private static native long fallbackCount0();
+
+    public static long fallbackCount() {
+        init();
+        return loaded ? fallbackCount0() : -1L;
+    }
 
     /**
      * Clamps {@code motion} against {@code n} boxes laid out as three contiguous
