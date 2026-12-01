@@ -79,6 +79,10 @@ jobs:
       # The C self test runs first and must be bit-exact before any library is
       # accepted. --require-all means a single failed target fails the job: the
       # jar is not allowed to advertise a platform it cannot load on.
+      # The exact mapped names the game-side hook will need. Printed, not guessed.
+      - name: Dump collision entry-point signatures
+        run: gradle --no-daemon dumpTargets 2>&1 | grep '\[gclab\]' | tee targets.txt || true
+
       - name: Build kernels for every platform (self test gate)
         run: bash scripts/build-native.sh build/native --require-all
 
