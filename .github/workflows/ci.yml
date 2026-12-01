@@ -52,6 +52,89 @@ jobs:
           path: bench.txt
           if-no-files-found: ignore
 
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.2.0'
+
+      # zig cc is clang with libc headers for every target, so one toolchain
+      # produces linux, windows and macOS kernels without a cross sysroot.
+      - name: Install zig
+        run: |
+          set -euo pipefail
+          curl -sSL https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz -o zig.tar.xz
+          tar -xf zig.tar.xz
+          sudo mv zig-linux-x86_64-0.13.0 /opt/zig
+          sudo ln -sf /opt/zig/zig /usr/local/bin/zig
+          zig version
+
+      # The C self test runs first and must be bit-exact before any library is
+      # accepted. --require-all means a single failed target fails the job: the
+      # jar is not allowed to advertise a platform it cannot load on.
+      - name: Build kernels for every platform (self test gate)
+        run: bash scripts/build-native.sh build/native --require-all
+
+      - name: Assert every platform produced a library
+        run: |
+          set -euo pipefail
+          for t in linux-x86_64 linux-aarch64 windows-x86_64 macos-x86_64 macos-aarch64; do
+            test -d "build/native/$t" || { echo "missing $t"; exit 1; }
+            ls build/native/$t | grep -qE '\.(so|dll|dylib)$' || { echo "no library in $t"; exit 1; }
+            echo "$t ok"
+          done
+          cat build/native/manifest.txt
+
+      # Parity first, speed second: the native path is only allowed to be called a
+      # fast path after 200k adversarial cases match the Java reference bit for bit.
+      - name: Kernel parity and speed (native required)
+        run: |
+          set -euo pipefail
+          gradle --no-daemon nativeTest -PgclabNative=require \
+            -PgclabNativeLib="$PWD/build/native/linux-x86_64/libgclab_kernel.so" 2>&1 | tee native-test.log
+          grep -q 'parity cases=200000 mismatches=0' native-test.log
+          grep -q 'native clamp accepted' native-test.log
+
+      - name: Build jar with every kernel bundled
+        run: |
+          set -euo pipefail
+          # Stage only the platform directories: the jar should carry kernels, not
+          # the self test binary and build logs.
+          rm -rf build/native-res
+          mkdir -p build/native-res
+          for t in linux-x86_64 linux-aarch64 windows-x86_64 macos-x86_64 macos-aarch64; do
+            cp -r "build/native/$t" "build/native-res/$t"
+          done
+          gradle --no-daemon build -x test -PgclabNativeDir=build/native-res
+
+      - name: Assert the jar carries all five platforms
+        run: |
+          set -euo pipefail
+          jar=$(find build/libs -maxdepth 1 -name 'gclab-*.jar' ! -name '*-sources.jar' -print -quit)
+          test -n "$jar"
+          unzip -l "$jar" | grep -E 'native/' | tee jar-native.txt
+          for t in linux-x86_64 linux-aarch64 windows-x86_64 macos-x86_64 macos-aarch64; do
+            grep -q "native/$t/" jar-native.txt || { echo "jar is missing $t"; exit 1; }
+          done
+          echo "jar: $jar ($(wc -c < "$jar") bytes)"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gclab-native
+          path: |
+            build/libs/gclab-*.jar
+            build/native/**
+            native-test.log
+          if-no-files-found: ignore
+
   server-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 120
