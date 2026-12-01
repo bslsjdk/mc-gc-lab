@@ -38,6 +38,22 @@ public final class Clamp {
     private Clamp() {}
 
     /**
+     * Zero normalisation, mirrored from the C kernel.
+     *
+     * <p>IEEE comparison treats {@code +0.0} and {@code -0.0} as equal, so "minimum"
+     * is ambiguous when both are candidates: a sequential scan keeps whichever it met
+     * first, a vector reduction keeps whichever the blend order favours. That is an
+     * ordering dependency, not a rounding difference, and it made the batch path
+     * disagree with this reference on 936 of 200,000 adversarial cases.
+     *
+     * <p>The contract is therefore: a clipped motion that lands on zero is reported
+     * as {@code +0.0}, always, in every implementation. Downstream code compares the
+     * value numerically, where the sign of zero is invisible, so this cannot change
+     * behaviour -- it only makes the result independent of evaluation order.
+     */
+    static double normZero(double v) { return v == 0.0 ? 0.0 : v; }
+
+    /**
      * Java reference. {@code mins}/{@code maxs} are three contiguous arrays of
      * length {@code 3*stride}; only the first {@code n} entries of each are read.
      *
@@ -47,9 +63,9 @@ public final class Clamp {
                                 double[] entmin, double[] entmax,
                                 double[] motion, double[] out) {
         javaCalls++;
-        out[0] = motion[0];
-        out[1] = motion[1];
-        out[2] = motion[2];
+        out[0] = normZero(motion[0]);
+        out[1] = normZero(motion[1]);
+        out[2] = normZero(motion[2]);
         int hits = 0;
         for (int a = 0; a < 3; a++) {
             int o1 = (a + 1) % 3;
@@ -76,7 +92,7 @@ public final class Clamp {
                 }
             }
             if (mv != out[a]) hits++;
-            out[a] = mv;
+            out[a] = normZero(mv);
         }
         return hits;
     }
@@ -153,7 +169,7 @@ public final class Clamp {
                     }
                 }
                 if (mv != motion[base + a]) hits++;
-                out[base + a] = mv;
+                out[base + a] = normZero(mv);
             }
         }
         return hits;
