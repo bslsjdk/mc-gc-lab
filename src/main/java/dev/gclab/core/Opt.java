@@ -25,7 +25,9 @@ public final class Opt {
     private static final String[] REGISTERED = {
         "voxelshape-move-cache",
         "shape-create-cache",
-        "aabb-inflate-cache"
+        "aabb-inflate-cache",
+        "shape-coords-cache",
+        "aabb-expand-cache"
     };
 
     private Opt() {}
