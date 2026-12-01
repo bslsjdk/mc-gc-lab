@@ -1,6 +1,7 @@
 package dev.gclab.mod;
 
 import dev.gclab.core.Bench;
+import dev.gclab.native.NativeKernel;
 import net.minecraft.server.MinecraftServer;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
@@ -42,6 +43,11 @@ public final class GcLab {
     public static final String MOD_ID = "gclab";
 
     public GcLab(IEventBus modBus) {
+        // Report the compute backend before any tick runs. This is deliberately the
+        // first thing the mod does: if the native kernel is missing, the log says so
+        // with the exact reason, and -Dgclab.native=require turns that into a crash
+        // instead of a silent downgrade to the Java reference.
+        NativeKernel.report();
         NeoForge.EVENT_BUS.addListener(GcLab::onServerStarted);
     }
 
