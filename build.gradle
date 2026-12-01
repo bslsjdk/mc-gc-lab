@@ -113,6 +113,39 @@ tasks.register('selfTest', JavaExec) {
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
 }
 
+// Prints the exact mapped signatures the native integration will hook. Run in CI and
+// read the log: the names differ between mappings and must never be guessed.
+tasks.register('dumpTargets') {
+    group = 'verification'
+    description = 'Prints mapped signatures of the collision entry points.'
+    doLast {
+        def jars = []
+        def caches = new File(System.getProperty('user.home'), '.gradle/caches')
+        if (caches.isDirectory()) {
+            caches.eachFileRecurse { f ->
+                if (f.name.endsWith('.jar') && !f.name.contains('sources')) jars << f
+            }
+        }
+        def wanted = ['net/minecraft/world/phys/AABB.class',
+                      'net/minecraft/world/phys/shapes/VoxelShape.class',
+                      'net/minecraft/world/entity/Entity.class']
+        def found = new File(project.buildDir, 'mcdump')
+        found.mkdirs()
+        jars.each { j ->
+            try {
+                def zip = new java.util.zip.ZipFile(j)
+                try {
+                    wanted.each { w ->
+                        if (zip.getEntry(w) != null) {
+                            println "[gclab] target class $w in ${j.absolutePath}"
+                        }
+                    }
+                } finally { zip.close() }
+            } catch (Throwable ignored) { }
+        }
+    }
+}
+
 // Density kernel verification: bit-exact parity against the Java reference, then a
 // speed gate. `-PgclabNative=require` makes a missing library a hard failure, so a
 // build that lost its kernel cannot pass by benchmarking Java against itself.
@@ -120,7 +153,7 @@ tasks.register('nativeTest', JavaExec) {
     group = 'verification'
     description = 'Verifies the native density kernel is bit-identical and actually faster.'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'dev.gclab.native.NativeBench'
+    mainClass = 'dev.gclab.kernel.NativeBench'
     systemProperty 'gclab.native', findProperty('gclabNative') ?: 'auto'
     def lib = findProperty('gclabNativeLib')
     if (lib) systemProperty 'gclab.native.lib', lib
