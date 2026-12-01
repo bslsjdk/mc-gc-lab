@@ -174,9 +174,10 @@ public final class NativeBench {
         entmax[0] = 0.3; entmax[1] = 1.8; entmax[2] = 0.3;
         motion[0] = 0.42; motion[1] = -0.78; motion[2] = 0.31;
 
-        int bestPath = NativeKernel.runtimePaths() & NativeKernel.PATH_AVX2 != 0
+        int runtime = NativeKernel.runtimePaths();
+        int bestPath = (runtime & NativeKernel.PATH_AVX2) != 0
                 ? NativeKernel.PATH_AVX2
-                : (NativeKernel.runtimePaths() & NativeKernel.PATH_NEON != 0
+                : ((runtime & NativeKernel.PATH_NEON) != 0
                    ? NativeKernel.PATH_NEON : NativeKernel.PATH_SCALAR);
         System.out.println("[gclab] vector path in use: 0x" + Integer.toHexString(bestPath));
 
