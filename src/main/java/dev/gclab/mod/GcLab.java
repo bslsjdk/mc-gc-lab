@@ -6,6 +6,7 @@ import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 /**
  * Entry point.
@@ -71,6 +72,13 @@ public final class GcLab {
         // no fall, no lava, no cave, nothing that can quietly remove an entity.
         double ground = Double.parseDouble(System.getProperty("gclab.autotest.ground", "-60"));
         boolean terrain = Boolean.getBoolean("gclab.autotest.terrain");
+        // Roam mode: no summoned mobs, real generated terrain, and the loaded
+        // area grows while the measurement runs. This is the "walking around a
+        // real world" load, which the superflat rig cannot produce at all.
+        boolean roam = Boolean.getBoolean("gclab.autotest.roam");
+        if (roam) {
+            entities = Integer.getInteger("gclab.autotest.entities", 0);
+        }
 
         System.out.println("[gclab] autotest: forceload radius=" + radius + " entities=" + entities
                 + " terrain=" + terrain);
@@ -80,7 +88,7 @@ public final class GcLab {
         // growing would change block states differently between two runs, and the
         // parity job compares collision results between runs. In the allocation
         // measurement they stay on, because they are real work worth measuring.
-        run(server, "gamerule randomTickSpeed " + (terrain ? 0 : 20));
+        run(server, "gamerule randomTickSpeed " + (terrain ? 0 : roam ? 3 : 20));
         run(server, "gamerule doMobSpawning false");
         run(server, "gamerule doDaylightCycle false");
         run(server, "gamerule doFireTick false");
@@ -90,6 +98,9 @@ public final class GcLab {
 
         if (terrain) {
             buildObstacleField(server, (int) ground);
+        }
+        if (roam) {
+            startRoam(server);
         }
 
         for (int i = 0; i < entities; i++) {
@@ -138,6 +149,38 @@ public final class GcLab {
         // Scaffolding and a ladder exercise climbable shapes with a non-full box.
         run(server, "fill -16 " + y + " -2 -16 " + (y + 3) + " -2 minecraft:scaffolding");
         System.out.println("[gclab] autotest: obstacle field built at y=" + y);
+    }
+
+    /**
+     * Grows the force-loaded area while the measurement runs, so terrain is
+     * generated continuously instead of once during warmup.
+     *
+     * <p>This is the load a player produces by walking: chunks appear ahead of
+     * them, get lit, get populated, and the collision caches see whatever the
+     * generator built. A superflat world cannot produce any of that, and neither
+     * can a force-load that finishes before the measured window opens.
+     *
+     * <p>Deterministic on purpose: the ring schedule is driven by a tick counter,
+     * not by wall time, so the baseline and optimized runs generate the same
+     * rings at the same ticks.
+     */
+    private static void startRoam(MinecraftServer server) {
+        int startRadius = Integer.getInteger("gclab.roam.start", 6);
+        int endRadius = Integer.getInteger("gclab.roam.end", 16);
+        int stepTicks = Integer.getInteger("gclab.roam.step", 150);
+        System.out.println("[gclab] roam: rings " + startRadius + ".." + endRadius
+                + " every " + stepTicks + " ticks, real terrain");
+        int[] state = {0, startRadius};
+        NeoForge.EVENT_BUS.addListener(ServerTickEvent.Post.class, e -> {
+            state[0]++;
+            if (state[0] % stepTicks != 0) return;
+            int r = ++state[1];
+            if (r > endRadius) return;
+            int c = r * 16;
+            run(server, "forceload add " + (-c) + " " + (-c) + " " + c + " " + c);
+            System.out.println("[gclab] roam: ring " + r + " forceloaded, "
+                    + (2 * r + 1) + "x" + (2 * r + 1) + " chunks requested");
+        });
     }
 
     private static void run(MinecraftServer server, String command) {
