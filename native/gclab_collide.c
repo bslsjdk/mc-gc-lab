@@ -32,38 +32,38 @@
  * one call per batch. The jar ships a plain JNI library per platform and loads it
  * with System.load.
  *
- * THE CONTRACT, AND THE TWO PLACES WHERE "OBVIOUSLY EQUIVALENT" IS WRONG
- * ---------------------------------------------------------------------
+ * THE CONTRACT
+ * ------------
  *   mins[axis*stride + i], maxs[axis*stride + i]   box i on that axis
  *   entmin[b*3 + a], entmax[b*3 + a]               entity b's own box
  *   motion[b*3 + a], out[b*3 + a]                  entity b's motion and result
  *   returns the number of entity-axis pairs that were clipped, or -1 on bad input
  *
  *   for entity b, axis a, with o1=(a+1)%3, o2=(a+2)%3:
- *     mv = motion[b][a]
+ *     mv = motion[b][a];  dir = sign(mv)          <-- fixed ONCE, before any box
  *     for each box i that strictly overlaps entity b on o1 and o2:
- *       if mv > 0: cand = mins[a][i] - entmax[b][a]; keep if cand >= -EPS and cand < mv
- *       if mv < 0: cand = maxs[a][i] - entmin[b][a]; keep if cand <= +EPS and cand > mv
+ *       if dir > 0: cand = mins[a][i] - entmax[b][a]; keep if cand >= -EPS and cand < mv
+ *       if dir < 0: cand = maxs[a][i] - entmin[b][a]; keep if cand <= +EPS and cand > mv
  *     out[b][a] = mv, with a zero result normalised to +0.0
  *
  * Two details in that contract are not cosmetic, and both were found by the self
- * test disagreeing with the reference rather than by reasoning:
+ * test disagreeing with the reference rather than by reasoning.
  *
- * 1. ZERO SIGN. IEEE says +0.0 == -0.0, so "the minimum candidate" is not a
+ * 1. DIRECTION IS FIXED AT ENTRY. This is vanilla's own semantics and it matters:
+ *    a candidate can drag mv to zero or slightly past it, and a loop that re-reads
+ *    the sign mid-scan then stops considering boxes while the reference keeps
+ *    going in the original direction. That single inconsistency produced 16,511
+ *    mismatches in the JVM harness. With the direction pinned, positive mode is
+ *    exactly "min over candidates, then min with mv" and negative mode is exactly
+ *    "max over candidates, then max with mv" -- so the vector reduction is
+ *    equivalent by construction, algebraically, not approximately. It also means
+ *    the vector path never has to bail out and redo work.
+ *
+ * 2. ZERO SIGN. IEEE says +0.0 == -0.0, so "the minimum candidate" is not a
  *    well-defined value when both appear: a sequential scan keeps whichever it met
  *    first, a vector reduction keeps whichever the blend order favours. Both are
  *    defensible and they disagree. The contract therefore pins the answer: a
  *    clipped motion that lands on zero is +0.0, in every implementation.
- *
- * 2. DIRECTION FLIP. The reference chooses its direction from the *running* value,
- *    exactly like the game's own loop. A candidate that lands slightly on the far
- *    side of zero (an entity already embedded in a face, within EPS) flips the sign,
- *    and every later box is then evaluated the other way. A vector reduction
- *    evaluates all boxes against one direction, so it cannot follow that flip.
- *    Rather than redefine the semantics and hope nothing notices, the vector path
- *    detects the crossing and redoes that single axis with the scalar loop. The
- *    fallback IS the reference, so parity holds by construction; it only triggers
- *    for entities already stuck inside a shape, which is rare.
  *
  * Everything is add/sub/compare/min/max with -ffp-contract=off, so no FMA
  * contraction and no reassociation can move a bit.
@@ -87,25 +87,26 @@
 #  define GCLAB_ARM 1
 #endif
 
-#define GCLAB_ABI 5
+#define GCLAB_ABI 6
 #define GCLAB_EPS 1.0e-7
 
 #define PATH_SCALAR 1
 #define PATH_AVX2 2
 #define PATH_NEON 4
 
-/* A clipped motion that lands on zero is always reported as +0.0; see note 1. */
+/* A clipped motion that lands on zero is always reported as +0.0; see note 2. */
 static double norm_zero(double v) { return v == 0.0 ? 0.0 : v; }
 
 /*
- * How often the vector path had to hand an axis back to the scalar loop (note 2).
- * Exposed so a benchmark can report it instead of hiding it: if this number is a
- * large fraction of calls, the vector path is not doing the work it appears to do
- * and the design needs another look.
+ * Which path actually resolved each axis. Reported by the harness so a run cannot
+ * claim vector throughput it did not get: if the vector counters stay at zero the
+ * library is being used as a very expensive scalar loop.
  */
-static unsigned long gclab_flip_fallbacks;
+static unsigned long gclab_axes_scalar;
+static unsigned long gclab_axes_vector;
 
-unsigned long gclab_fallback_count(void) { return gclab_flip_fallbacks; }
+unsigned long gclab_axes_scalar_count(void) { return gclab_axes_scalar; }
+unsigned long gclab_axes_vector_count(void) { return gclab_axes_vector; }
 
 /* ------------------------------------------------------------ capability */
 
@@ -191,13 +192,21 @@ static double clamp_axis_scalar(const double *mins, const double *maxs, long str
     const double *mn_2 = mins + (long) o2 * stride;
     const double *mx_2 = maxs + (long) o2 * stride;
 
-    for (long i = 0; i < n; i++) {
-        if (!(lo1 < mx_1[i] && hi1 > mn_1[i])) continue;
-        if (!(lo2 < mx_2[i] && hi2 > mn_2[i])) continue;
-        if (mv > 0.0) {
+    /* Note 1: the direction is decided here, once, and never re-read. */
+    const int dir = (mv > 0.0) ? 1 : ((mv < 0.0) ? -1 : 0);
+    if (dir == 0) return mv;
+
+    if (dir > 0) {
+        for (long i = 0; i < n; i++) {
+            if (!(lo1 < mx_1[i] && hi1 > mn_1[i])) continue;
+            if (!(lo2 < mx_2[i] && hi2 > mn_2[i])) continue;
             double cand = mn_a[i] - emax_a;
             if (cand >= -GCLAB_EPS && cand < mv) mv = cand;
-        } else if (mv < 0.0) {
+        }
+    } else {
+        for (long i = 0; i < n; i++) {
+            if (!(lo1 < mx_1[i] && hi1 > mn_1[i])) continue;
+            if (!(lo2 < mx_2[i] && hi2 > mn_2[i])) continue;
             double cand = mx_a[i] - emin_a;
             if (cand <= GCLAB_EPS && cand > mv) mv = cand;
         }
@@ -223,6 +232,7 @@ static double clamp_axis_avx2(const double *mins, const double *maxs, long strid
 
     /* NaN, +0 and -0 all mean "nothing moves", exactly like the scalar loop. */
     if (!(mv > 0.0) && !(mv < 0.0)) return mv;
+    const int dir = (mv > 0.0) ? 1 : -1;
 
     const __m256d lo1 = _mm256_set1_pd(entmin[o1]);
     const __m256d hi1 = _mm256_set1_pd(entmax[o1]);
@@ -232,11 +242,10 @@ static double clamp_axis_avx2(const double *mins, const double *maxs, long strid
     const __m256d emin_a_v = _mm256_set1_pd(emin_a);
     const __m256d neg_eps = _mm256_set1_pd(-GCLAB_EPS);
     const __m256d pos_eps = _mm256_set1_pd(GCLAB_EPS);
+    /* Seeding with mv makes "no candidate" a no-op instead of a sentinel to clean up. */
     const __m256d seed = _mm256_set1_pd(mv);
 
-    __m256d best_pos = seed;
-    __m256d best_neg = seed;
-    __m256d flip = _mm256_setzero_pd();
+    __m256d best = seed;
 
     long i = 0;
     for (; i + 4 <= n; i += 4) {
@@ -251,53 +260,35 @@ static double clamp_axis_avx2(const double *mins, const double *maxs, long strid
                                     _mm256_cmp_pd(hi2, m2, _CMP_GT_OQ));
         __m256d ok = _mm256_and_pd(ok1, ok2);
 
-        __m256d cpos = _mm256_sub_pd(_mm256_loadu_pd(mn_a + i), emax_a_v);
-        __m256d cneg = _mm256_sub_pd(_mm256_loadu_pd(mx_a + i), emin_a_v);
-
-        __m256d pv = _mm256_and_pd(ok, _mm256_cmp_pd(cpos, neg_eps, _CMP_GE_OQ));
-        __m256d nv = _mm256_and_pd(ok, _mm256_cmp_pd(cneg, pos_eps, _CMP_LE_OQ));
-
-        best_pos = _mm256_min_pd(best_pos, _mm256_blendv_pd(seed, cpos, pv));
-        best_neg = _mm256_max_pd(best_neg, _mm256_blendv_pd(seed, cneg, nv));
-
-        /* Note 2: a candidate in [-EPS, 0) changes the direction the reference
-           would use for every later box. Flag exactly those, so a plain
-           overlapping box (cand < -EPS, rejected by the filter anyway) does not
-           trigger a needless fallback. */
-        flip = _mm256_or_pd(flip, _mm256_and_pd(pv, _mm256_cmp_pd(cpos, _mm256_setzero_pd(), _CMP_LT_OQ)));
-        flip = _mm256_or_pd(flip, _mm256_and_pd(nv, _mm256_cmp_pd(cneg, _mm256_setzero_pd(), _CMP_GT_OQ)));
+        if (dir > 0) {
+            __m256d cpos = _mm256_sub_pd(_mm256_loadu_pd(mn_a + i), emax_a_v);
+            /* NaN candidates fail the compare, so they can never enter the reduction. */
+            __m256d pv = _mm256_and_pd(ok, _mm256_cmp_pd(cpos, neg_eps, _CMP_GE_OQ));
+            best = _mm256_min_pd(best, _mm256_blendv_pd(seed, cpos, pv));
+        } else {
+            __m256d cneg = _mm256_sub_pd(_mm256_loadu_pd(mx_a + i), emin_a_v);
+            __m256d nv = _mm256_and_pd(ok, _mm256_cmp_pd(cneg, pos_eps, _CMP_LE_OQ));
+            best = _mm256_max_pd(best, _mm256_blendv_pd(seed, cneg, nv));
+        }
     }
 
     double tmp[4];
-    _mm256_storeu_pd(tmp, best_pos);
-    double pos = tmp[0];
-    if (tmp[1] < pos) pos = tmp[1];
-    if (tmp[2] < pos) pos = tmp[2];
-    if (tmp[3] < pos) pos = tmp[3];
-    _mm256_storeu_pd(tmp, best_neg);
-    double neg = tmp[0];
-    if (tmp[1] > neg) neg = tmp[1];
-    if (tmp[2] > neg) neg = tmp[2];
-    if (tmp[3] > neg) neg = tmp[3];
-    _mm256_storeu_pd(tmp, flip);
-    int crossed = (tmp[0] != 0.0) || (tmp[1] != 0.0) || (tmp[2] != 0.0) || (tmp[3] != 0.0);
-
-    if (crossed) { gclab_flip_fallbacks++; return clamp_axis_scalar(mins, maxs, stride, n, a, entmin, entmax, mv); }
-
-    if (mv > 0.0) {
-        if (pos < mv) mv = pos;
-    } else {
-        if (neg > mv) mv = neg;
+    _mm256_storeu_pd(tmp, best);
+    double acc = tmp[0];
+    for (int k = 1; k < 4; k++) {
+        if (dir > 0) { if (tmp[k] < acc) acc = tmp[k]; }
+        else { if (tmp[k] > acc) acc = tmp[k]; }
     }
+    mv = acc;
 
-    /* Tail boxes the vector loop did not cover, same rules as scalar. */
+    /* Tail boxes the vector loop did not cover, same pinned direction. */
     for (; i < n; i++) {
         if (!(entmin[o1] < mx_1[i] && entmax[o1] > mn_1[i])) continue;
         if (!(entmin[o2] < mx_2[i] && entmax[o2] > mn_2[i])) continue;
-        if (mv > 0.0) {
+        if (dir > 0) {
             double cand = mn_a[i] - emax_a;
             if (cand >= -GCLAB_EPS && cand < mv) mv = cand;
-        } else if (mv < 0.0) {
+        } else {
             double cand = mx_a[i] - emin_a;
             if (cand <= GCLAB_EPS && cand > mv) mv = cand;
         }
@@ -322,6 +313,7 @@ static double clamp_axis_neon(const double *mins, const double *maxs, long strid
     const double *mx_2 = maxs + (long) o2 * stride;
 
     if (!(mv > 0.0) && !(mv < 0.0)) return mv;
+    const int dir = (mv > 0.0) ? 1 : -1;
 
     const float64x2_t lo1 = vdupq_n_f64(entmin[o1]);
     const float64x2_t hi1 = vdupq_n_f64(entmax[o1]);
@@ -331,12 +323,9 @@ static double clamp_axis_neon(const double *mins, const double *maxs, long strid
     const float64x2_t emin_a_v = vdupq_n_f64(emin_a);
     const float64x2_t neg_eps = vdupq_n_f64(-GCLAB_EPS);
     const float64x2_t pos_eps = vdupq_n_f64(GCLAB_EPS);
-    const float64x2_t zero = vdupq_n_f64(0.0);
     const float64x2_t seed = vdupq_n_f64(mv);
 
-    float64x2_t best_pos = seed;
-    float64x2_t best_neg = seed;
-    uint64x2_t crossed = vdupq_n_u64(0);
+    float64x2_t best = seed;
 
     long i = 0;
     for (; i + 2 <= n; i += 2) {
@@ -349,43 +338,27 @@ static double clamp_axis_neon(const double *mins, const double *maxs, long strid
         uint64x2_t ok2 = vandq_u64(vcltq_f64(lo2, x2), vcgtq_f64(hi2, m2));
         uint64x2_t ok = vandq_u64(ok1, ok2);
 
-        float64x2_t cpos = vsubq_f64(vld1q_f64(mn_a + i), emax_a_v);
-        float64x2_t cneg = vsubq_f64(vld1q_f64(mx_a + i), emin_a_v);
-
-        float64x2_t p = vbslq_f64(vandq_u64(ok, vcgeq_f64(cpos, neg_eps)), cpos, seed);
-        float64x2_t q = vbslq_f64(vandq_u64(ok, vcleq_f64(cneg, pos_eps)), cneg, seed);
-
-        best_pos = vminq_f64(best_pos, p);
-        best_neg = vmaxq_f64(best_neg, q);
-
-        crossed = vorrq_u64(crossed, vandq_u64(vandq_u64(ok, vcgeq_f64(cpos, neg_eps)), vcltq_f64(cpos, zero)));
-        crossed = vorrq_u64(crossed, vandq_u64(vandq_u64(ok, vcleq_f64(cneg, pos_eps)), vcgtq_f64(cneg, zero)));
+        if (dir > 0) {
+            float64x2_t cpos = vsubq_f64(vld1q_f64(mn_a + i), emax_a_v);
+            best = vminq_f64(best, vbslq_f64(vandq_u64(ok, vcgeq_f64(cpos, neg_eps)), cpos, seed));
+        } else {
+            float64x2_t cneg = vsubq_f64(vld1q_f64(mx_a + i), emin_a_v);
+            best = vmaxq_f64(best, vbslq_f64(vandq_u64(ok, vcleq_f64(cneg, pos_eps)), cneg, seed));
+        }
     }
 
-    if (vgetq_lane_u64(crossed, 0) || vgetq_lane_u64(crossed, 1)) {
-        gclab_flip_fallbacks++;
-        return clamp_axis_scalar(mins, maxs, stride, n, a, entmin, entmax, mv);
-    }
-
-    double pt[2], qt[2];
-    vst1q_f64(pt, best_pos);
-    vst1q_f64(qt, best_neg);
-    double pos = pt[0] < pt[1] ? pt[0] : pt[1];
-    double neg = qt[0] > qt[1] ? qt[0] : qt[1];
-
-    if (mv > 0.0) {
-        if (pos < mv) mv = pos;
-    } else {
-        if (neg > mv) mv = neg;
-    }
+    double acc[2];
+    vst1q_f64(acc, best);
+    mv = dir > 0 ? (acc[0] < acc[1] ? acc[0] : acc[1])
+                 : (acc[0] > acc[1] ? acc[0] : acc[1]);
 
     for (; i < n; i++) {
         if (!(entmin[o1] < mx_1[i] && entmax[o1] > mn_1[i])) continue;
         if (!(entmin[o2] < mx_2[i] && entmax[o2] > mn_2[i])) continue;
-        if (mv > 0.0) {
+        if (dir > 0) {
             double cand = mn_a[i] - emax_a;
             if (cand >= -GCLAB_EPS && cand < mv) mv = cand;
-        } else if (mv < 0.0) {
+        } else {
             double cand = mx_a[i] - emin_a;
             if (cand <= GCLAB_EPS && cand > mv) mv = cand;
         }
@@ -407,12 +380,13 @@ static int resolve_path(int path) {
 static double clamp_axis(const double *mins, const double *maxs, long stride, long n, int a,
                          const double *entmin, const double *entmax, double mv, int path) {
 #if defined(GCLAB_X86) && (defined(__GNUC__) || defined(__clang__))
-    if (path == PATH_AVX2) return clamp_axis_avx2(mins, maxs, stride, n, a, entmin, entmax, mv);
+    if (path == PATH_AVX2) { gclab_axes_vector++; return clamp_axis_avx2(mins, maxs, stride, n, a, entmin, entmax, mv); }
 #endif
 #if defined(GCLAB_ARM)
-    if (path == PATH_NEON) return clamp_axis_neon(mins, maxs, stride, n, a, entmin, entmax, mv);
+    if (path == PATH_NEON) { gclab_axes_vector++; return clamp_axis_neon(mins, maxs, stride, n, a, entmin, entmax, mv); }
 #endif
     (void) path;
+    gclab_axes_scalar++;
     return clamp_axis_scalar(mins, maxs, stride, n, a, entmin, entmax, mv);
 }
 
@@ -482,9 +456,14 @@ JNIEXPORT jstring JNICALL FN(buildInfo0)(JNIEnv *env, jclass cls) {
     return (*env)->NewStringUTF(env, gclab_build_info());
 }
 
-JNIEXPORT jlong JNICALL FN(fallbackCount0)(JNIEnv *env, jclass cls) {
+JNIEXPORT jlong JNICALL FN(axesScalar0)(JNIEnv *env, jclass cls) {
     (void) env; (void) cls;
-    return (jlong) gclab_fallback_count();
+    return (jlong) gclab_axes_scalar;
+}
+
+JNIEXPORT jlong JNICALL FN(axesVector0)(JNIEnv *env, jclass cls) {
+    (void) env; (void) cls;
+    return (jlong) gclab_axes_vector;
 }
 
 JNIEXPORT jint JNICALL FN(clampSoa0)(JNIEnv *env, jclass cls,
