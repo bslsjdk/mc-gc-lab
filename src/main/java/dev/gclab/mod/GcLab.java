@@ -1,7 +1,7 @@
 package dev.gclab.mod;
 
 import dev.gclab.core.Bench;
-import dev.gclab.native.NativeKernel;
+import dev.gclab.kernel.NativeKernel;
 import net.minecraft.server.MinecraftServer;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
