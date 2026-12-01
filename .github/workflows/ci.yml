@@ -114,6 +114,8 @@ jobs:
           grep -q '\[gclab\] autotest: load issued' baseline.log
           grep -q '\[gclab\] warmup finished, measuring starts now' baseline.log
           grep -q '\[gclab\] stopping server:' baseline.log
+          grep -q '\[gclab\] cache footprint per thread=' baseline.log
+          grep -q '\[gclab\] heap peak_used=' baseline.log
           grep -qE '\[gclab\] alloc profile samples=[1-9][0-9]*' baseline.log
           grep -q '\[gclab\] alloc site #1' baseline.log
           python3 - baseline.log <<'PY'
@@ -163,6 +165,8 @@ jobs:
           grep -q '\[gclab\] autotest: load issued' optimized.log
           grep -q '\[gclab\] warmup finished, measuring starts now' optimized.log
           grep -q '\[gclab\] stopping server:' optimized.log
+          grep -q '\[gclab\] cache footprint per thread=' optimized.log
+          grep -q '\[gclab\] heap peak_used=' optimized.log
           grep -qE '\[gclab\] alloc profile samples=[1-9][0-9]*' optimized.log
           # Both caches must actually serve. A cold cache would "optimize" nothing
           # while still looking like a registered feature.
