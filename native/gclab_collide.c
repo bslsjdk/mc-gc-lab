@@ -1,50 +1,63 @@
 /*
- * gclab density kernel -- motion clamping over a structure-of-arrays box set.
+ * gclab density kernel -- batch motion clamping over a structure-of-arrays box set.
  *
  * WHY THIS EXISTS
  * ---------------
  * Collision resolution is the densest arithmetic in a server tick: every moving
  * entity asks "how far can I go on each axis before a box stops me", thousands of
- * times per tick, over a list of boxes. In Java that walk is a pointer chase over
- * AABB objects with a branch per box per axis, and every intermediate value is
- * reloaded from the heap.
+ * times per tick, over the same handful of neighbouring block shapes. In Java that
+ * walk is a pointer chase over AABB objects with a branch per box per axis.
  *
  * This kernel asks the same question in the shape the FPU wants: boxes split into
  * six contiguous double arrays (SoA), so one AVX2 load covers four boxes and one
  * NEON load covers two, the per-box branch becomes compare+mask+min/max, and
  * nothing is allocated at all.
  *
+ * WHY BATCH AND NOT ONE CALL PER ENTITY
+ * -------------------------------------
+ * Measured, not assumed: a JNI call costs roughly 150 ns of pure boundary work
+ * (six array pins plus the transition), while clamping against 8..64 boxes costs
+ * 30..100 ns of arithmetic. One call per entity is therefore a loss, and an early
+ * version of this kernel was exactly that and measured 0.17x -- slower than the
+ * JIT-compiled Java loop, which HotSpot already auto-vectorises.
+ *
+ * The fix is not a faster instruction sequence, it is fewer crossings: a tick has
+ * thousands of entities resolving against the same box set, so one call resolves
+ * the whole batch and the boundary cost is divided by the batch size. The batch
+ * entry point below is the one the game-side code should use; the single-entity
+ * entry point exists only for the parity harness.
+ *
  * WHY JNI AND NOT FFM
  * -------------------
- * FFM downcalls need --enable-native-access on Java 24+, which a mod cannot add
- * to somebody else's JVM. JNI has no such requirement, works from Java 17+, and
- * costs one call per batch instead of one per box. The jar therefore ships a
- * plain JNI library per platform and loads it with System.load.
+ * FFM downcalls need --enable-native-access on Java 24+, which a mod cannot add to
+ * somebody else's JVM. JNI has no such requirement, works from Java 17+, and costs
+ * one call per batch. The jar ships a plain JNI library per platform and loads it
+ * with System.load.
  *
  * CONTRACT (identical in Java reference, scalar C, AVX2 and NEON)
  * --------------------------------------------------------------
  *   mins[axis*stride + i], maxs[axis*stride + i]   box i on that axis
- *   entmin[3], entmax[3], motion[3], out[3]
- *   returns the number of axes whose motion was clipped, or -1 on bad input
+ *   entmin[b*3 + a], entmax[b*3 + a]               entity b's own box
+ *   motion[b*3 + a], out[b*3 + a]                  entity b's motion and result
+ *   returns the number of entity-axis pairs that were clipped, or -1 on bad input
  *
- *   for axis a, with o1=(a+1)%3, o2=(a+2)%3:
- *     mv = motion[a]
- *     for each box i that strictly overlaps on o1 and o2:
- *       if mv > 0: cand = mins[a][i] - entmax[a]; keep if cand >= -EPS and cand < mv
- *       if mv < 0: cand = maxs[a][i] - entmin[a]; keep if cand <= +EPS and cand > mv
- *     out[a] = mv
+ *   for entity b, axis a, with o1=(a+1)%3, o2=(a+2)%3:
+ *     mv = motion[b][a]
+ *     for each box i that strictly overlaps entity b on o1 and o2:
+ *       if mv > 0: cand = mins[a][i] - entmax[b][a]; keep if cand >= -EPS and cand < mv
+ *       if mv < 0: cand = maxs[a][i] - entmin[b][a]; keep if cand <= +EPS and cand > mv
+ *     out[b][a] = mv
  *
- * The vector paths seed the reduction with mv itself, so "no candidate" is not a
- * special value that has to be filtered out afterwards. That detail is not
+ * The vector paths seed the reduction with mv itself, so "no candidate" is a no-op
+ * instead of a sentinel that has to be filtered out afterwards. That detail is not
  * cosmetic: an earlier version used +-1e300 as a sentinel and then merged it with
- * mv, which silently clipped an infinite motion down to 1e300. The self test
- * caught it on the first CI run, which is exactly why the self test exists.
+ * mv, which silently clipped an infinite motion down to 1e300. The self test caught
+ * it on the first CI run, which is why the self test runs before any library is
+ * accepted.
  *
  * Everything is add/sub/compare/min/max with -ffp-contract=off, so no FMA
  * contraction and no reassociation can move a bit: the vector path is bit
- * identical to the reference, not merely close. Both the C self test and the JVM
- * harness enforce that on NaN, signed zero, subnormals, infinities and exact
- * touches.
+ * identical to the reference, not merely close.
  *
  * No allocation, no exceptions, no global mutable state, no threads.
  */
@@ -65,7 +78,7 @@
 #  define GCLAB_ARM 1
 #endif
 
-#define GCLAB_ABI 3
+#define GCLAB_ABI 4
 #define GCLAB_EPS 1.0e-7
 
 #define PATH_SCALAR 1
@@ -379,6 +392,33 @@ long gclab_clamp_soa(const double *mins, const double *maxs, long stride, long n
     return hits;
 }
 
+/*
+ * Batch entry: `batch` entities resolved against one box set in a single call.
+ * This is the shape the game actually has -- a tick's worth of entities standing in
+ * the same neighbourhood -- and it is the only reason the native path can win: the
+ * boundary cost is amortised over the batch instead of paid per entity.
+ */
+long gclab_clamp_batch(const double *mins, const double *maxs, long stride, long n,
+                       const double *entmin, const double *entmax,
+                       const double *motion, double *out, long batch, int path) {
+    if (n < 0 || stride < n || batch < 0) return -1;
+    if (!mins || !maxs || !entmin || !entmax || !motion || !out) return -1;
+    path = resolve_path(path);
+    long hits = 0;
+    for (long b = 0; b < batch; b++) {
+        const double *emin = entmin + b * 3;
+        const double *emax = entmax + b * 3;
+        const double *mov = motion + b * 3;
+        double *res = out + b * 3;
+        for (int a = 0; a < 3; a++) {
+            double mv = clamp_axis(mins, maxs, stride, n, a, emin, emax, mov[a], path);
+            res[a] = mv;
+            if (mv != mov[a]) hits++;
+        }
+    }
+    return hits;
+}
+
 /* ---------------------------------------------------------------- JNI */
 
 #ifdef GCLAB_JNI
@@ -431,6 +471,44 @@ JNIEXPORT jint JNICALL FN(clampSoa0)(JNIEnv *env, jclass cls,
     if (mins && maxs && entmin && entmax && motion && out) {
         hits = (jint) gclab_clamp_soa(mins, maxs, (long) stride, (long) n,
                                       entmin, entmax, motion, out, (int) path);
+    }
+
+    if (out) (*env)->ReleasePrimitiveArrayCritical(env, jout, out, 0);
+    if (motion) (*env)->ReleasePrimitiveArrayCritical(env, jmotion, motion, JNI_ABORT);
+    if (entmax) (*env)->ReleasePrimitiveArrayCritical(env, jentmax, entmax, JNI_ABORT);
+    if (entmin) (*env)->ReleasePrimitiveArrayCritical(env, jentmin, entmin, JNI_ABORT);
+    if (maxs) (*env)->ReleasePrimitiveArrayCritical(env, jmaxs, maxs, JNI_ABORT);
+    if (mins) (*env)->ReleasePrimitiveArrayCritical(env, jmins, mins, JNI_ABORT);
+    return hits;
+}
+
+JNIEXPORT jint JNICALL FN(clampBatch0)(JNIEnv *env, jclass cls,
+                                       jdoubleArray jmins, jdoubleArray jmaxs,
+                                       jint stride, jint n,
+                                       jdoubleArray jentmin, jdoubleArray jentmax,
+                                       jdoubleArray jmotion, jdoubleArray jout,
+                                       jint batch, jint path) {
+    (void) cls;
+    if (n < 0 || stride < n || batch < 0) return -1;
+    if (!jmins || !jmaxs || !jentmin || !jentmax || !jmotion || !jout) return -1;
+    if ((*env)->GetArrayLength(env, jmins) < (jsize) (3L * stride)) return -1;
+    if ((*env)->GetArrayLength(env, jmaxs) < (jsize) (3L * stride)) return -1;
+    if ((*env)->GetArrayLength(env, jentmin) < (jsize) (3L * batch)) return -1;
+    if ((*env)->GetArrayLength(env, jentmax) < (jsize) (3L * batch)) return -1;
+    if ((*env)->GetArrayLength(env, jmotion) < (jsize) (3L * batch)) return -1;
+    if ((*env)->GetArrayLength(env, jout) < (jsize) (3L * batch)) return -1;
+
+    jdouble *mins = (*env)->GetPrimitiveArrayCritical(env, jmins, 0);
+    jdouble *maxs = (*env)->GetPrimitiveArrayCritical(env, jmaxs, 0);
+    jdouble *entmin = (*env)->GetPrimitiveArrayCritical(env, jentmin, 0);
+    jdouble *entmax = (*env)->GetPrimitiveArrayCritical(env, jentmax, 0);
+    jdouble *motion = (*env)->GetPrimitiveArrayCritical(env, jmotion, 0);
+    jdouble *out = (*env)->GetPrimitiveArrayCritical(env, jout, 0);
+
+    jint hits = -1;
+    if (mins && maxs && entmin && entmax && motion && out) {
+        hits = (jint) gclab_clamp_batch(mins, maxs, (long) stride, (long) n,
+                                        entmin, entmax, motion, out, (long) batch, (int) path);
     }
 
     if (out) (*env)->ReleasePrimitiveArrayCritical(env, jout, out, 0);
