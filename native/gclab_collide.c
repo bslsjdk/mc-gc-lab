@@ -357,7 +357,7 @@ long gclab_clamp_soa(const double *mins, const double *maxs, long stride, long n
 /* ---------------------------------------------------------------- JNI */
 
 #ifdef GCLAB_JNI
-#define FN(name) Java_dev_gclab_native_NativeCollide_##name
+#define FN(name) Java_dev_gclab_kernel_NativeKernel_##name
 
 JNIEXPORT jint JNICALL FN(abiVersion)(JNIEnv *env, jclass cls) {
     (void) env; (void) cls;
