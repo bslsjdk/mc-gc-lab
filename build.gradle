@@ -76,6 +76,28 @@ def generateModMetadata = tasks.register("generateModMetadata", ProcessResources
 }
 sourceSets.main.resources.srcDir(generateModMetadata)
 
+// Native density kernel. The library directory is only added when CI (or a local
+// build) passes -PgclabNativeDir, so a plain `gradle build` on a machine without a
+// C toolchain still produces a working, pure-Java jar. When the directory is
+// given, every platform subdirectory it contains is packed into the jar under
+// /native/<os>-<arch>/, which is where NativeKernel looks for its copy.
+if (project.hasProperty('gclabNativeDir')) {
+    def nativeRoot = file(project.property('gclabNativeDir'))
+    if (!nativeRoot.isDirectory()) {
+        throw new GradleException("gclabNativeDir does not exist: " + nativeRoot)
+    }
+    sourceSets.main.resources.srcDir(nativeRoot)
+    tasks.named('processResources') {
+        doFirst {
+            def found = fileTree(nativeRoot).matching { include '**/*.so', '**/*.dll', '**/*.dylib' }.files
+            if (found.isEmpty()) {
+                throw new GradleException("gclabNativeDir has no kernel libraries: " + nativeRoot)
+            }
+            println "[gclab] bundling ${found.size()} native kernel(s) from ${nativeRoot}"
+        }
+    }
+}
+
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
     options.release = 25
@@ -88,6 +110,20 @@ tasks.register('selfTest', JavaExec) {
     description = 'Runs the allocation-lab self checks.'
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'dev.gclab.SelfTest'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+
+// Density kernel verification: bit-exact parity against the Java reference, then a
+// speed gate. `-PgclabNative=require` makes a missing library a hard failure, so a
+// build that lost its kernel cannot pass by benchmarking Java against itself.
+tasks.register('nativeTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies the native density kernel is bit-identical and actually faster.'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.gclab.native.NativeBench'
+    systemProperty 'gclab.native', findProperty('gclabNative') ?: 'auto'
+    def lib = findProperty('gclabNativeLib')
+    if (lib) systemProperty 'gclab.native.lib', lib
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
 }
 
