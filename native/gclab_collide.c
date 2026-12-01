@@ -17,7 +17,7 @@
  * WHY JNI AND NOT FFM
  * -------------------
  * FFM downcalls need --enable-native-access on Java 24+, which a mod cannot add
- * to somebody else's JVM. JNI has no such requirement, works on Java 17+, and
+ * to somebody else's JVM. JNI has no such requirement, works from Java 17+, and
  * costs one call per batch instead of one per box. The jar therefore ships a
  * plain JNI library per platform and loads it with System.load.
  *
@@ -32,15 +32,19 @@
  *     for each box i that strictly overlaps on o1 and o2:
  *       if mv > 0: cand = mins[a][i] - entmax[a]; keep if cand >= -EPS and cand < mv
  *       if mv < 0: cand = maxs[a][i] - entmin[a]; keep if cand <= +EPS and cand > mv
- *     out[a] = mv (running min for positive, running max for negative)
+ *     out[a] = mv
  *
- * The vector paths compute min/max over all valid candidates at once and merge
- * with the incoming motion afterwards. Running min/max and batch min/max are the
- * same function, so the result is bit identical, not merely close: everything is
- * add/sub/compare/min/max with -ffp-contract=off, so no FMA contraction and no
- * reassociation can move a bit. That property is what makes it safe to ship a
- * native fast path, and both the C self-test and the JVM harness enforce it on
- * NaN, signed zero, subnormals and huge magnitudes.
+ * The vector paths seed the reduction with mv itself, so "no candidate" is not a
+ * special value that has to be filtered out afterwards. That detail is not
+ * cosmetic: an earlier version used +-1e300 as a sentinel and then merged it with
+ * mv, which silently clipped an infinite motion down to 1e300. The self test
+ * caught it on the first CI run, which is exactly why the self test exists.
+ *
+ * Everything is add/sub/compare/min/max with -ffp-contract=off, so no FMA
+ * contraction and no reassociation can move a bit: the vector path is bit
+ * identical to the reference, not merely close. Both the C self test and the JVM
+ * harness enforce that on NaN, signed zero, subnormals, infinities and exact
+ * touches.
  *
  * No allocation, no exceptions, no global mutable state, no threads.
  */
@@ -67,9 +71,6 @@
 #define PATH_SCALAR 1
 #define PATH_AVX2 2
 #define PATH_NEON 4
-
-#define BIG_POS 1.0e300
-#define BIG_NEG (-1.0e300)
 
 /* ------------------------------------------------------------ capability */
 
@@ -168,6 +169,7 @@ static double clamp_axis_avx2(const double *mins, const double *maxs, long strid
     const double *mn_2 = mins + (long) o2 * stride;
     const double *mx_2 = maxs + (long) o2 * stride;
 
+    /* NaN, +0 and -0 all take the "nothing moves" path, exactly like the scalar loop. */
     if (!(mv > 0.0) && !(mv < 0.0)) return mv;
 
     const __m256d lo1 = _mm256_set1_pd(entmin[o1]);
@@ -178,11 +180,11 @@ static double clamp_axis_avx2(const double *mins, const double *maxs, long strid
     const __m256d emin_a_v = _mm256_set1_pd(emin_a);
     const __m256d neg_eps = _mm256_set1_pd(-GCLAB_EPS);
     const __m256d pos_eps = _mm256_set1_pd(GCLAB_EPS);
-    const __m256d big_pos = _mm256_set1_pd(BIG_POS);
-    const __m256d big_neg = _mm256_set1_pd(BIG_NEG);
+    /* Seeding with mv makes "no candidate" a no-op instead of a sentinel to clean up. */
+    const __m256d seed = _mm256_set1_pd(mv);
 
-    __m256d best_pos = big_pos;
-    __m256d best_neg = big_neg;
+    __m256d best_pos = seed;
+    __m256d best_neg = seed;
 
     long i = 0;
     for (; i + 4 <= n; i += 4) {
@@ -200,11 +202,12 @@ static double clamp_axis_avx2(const double *mins, const double *maxs, long strid
         __m256d cpos = _mm256_sub_pd(_mm256_loadu_pd(mn_a + i), emax_a_v);
         __m256d cneg = _mm256_sub_pd(_mm256_loadu_pd(mx_a + i), emin_a_v);
 
+        /* NaN candidates fail both comparisons, so they can never enter the reduction. */
         __m256d pv = _mm256_and_pd(ok, _mm256_cmp_pd(cpos, neg_eps, _CMP_GE_OQ));
         __m256d nv = _mm256_and_pd(ok, _mm256_cmp_pd(cneg, pos_eps, _CMP_LE_OQ));
 
-        best_pos = _mm256_min_pd(best_pos, _mm256_blendv_pd(big_pos, cpos, pv));
-        best_neg = _mm256_max_pd(best_neg, _mm256_blendv_pd(big_neg, cneg, nv));
+        best_pos = _mm256_min_pd(best_pos, _mm256_blendv_pd(seed, cpos, pv));
+        best_neg = _mm256_max_pd(best_neg, _mm256_blendv_pd(seed, cneg, nv));
     }
 
     double tmp[4];
@@ -266,10 +269,10 @@ static double clamp_axis_neon(const double *mins, const double *maxs, long strid
     const float64x2_t emin_a_v = vdupq_n_f64(emin_a);
     const float64x2_t neg_eps = vdupq_n_f64(-GCLAB_EPS);
     const float64x2_t pos_eps = vdupq_n_f64(GCLAB_EPS);
-    const float64x2_t big_pos = vdupq_n_f64(BIG_POS);
-    const float64x2_t big_neg = vdupq_n_f64(BIG_NEG);
+    const float64x2_t seed = vdupq_n_f64(mv);
 
-    double pos = BIG_POS, neg = BIG_NEG;
+    float64x2_t best_pos = seed;
+    float64x2_t best_neg = seed;
 
     long i = 0;
     for (; i + 2 <= n; i += 2) {
@@ -285,17 +288,18 @@ static double clamp_axis_neon(const double *mins, const double *maxs, long strid
         float64x2_t cpos = vsubq_f64(vld1q_f64(mn_a + i), emax_a_v);
         float64x2_t cneg = vsubq_f64(vld1q_f64(mx_a + i), emin_a_v);
 
-        float64x2_t p = vbslq_f64(vandq_u64(ok, vcgeq_f64(cpos, neg_eps)), cpos, big_pos);
-        float64x2_t q = vbslq_f64(vandq_u64(ok, vcleq_f64(cneg, pos_eps)), cneg, big_neg);
+        float64x2_t p = vbslq_f64(vandq_u64(ok, vcgeq_f64(cpos, neg_eps)), cpos, seed);
+        float64x2_t q = vbslq_f64(vandq_u64(ok, vcleq_f64(cneg, pos_eps)), cneg, seed);
 
-        double pt[2], qt[2];
-        vst1q_f64(pt, p);
-        vst1q_f64(qt, q);
-        if (pt[0] < pos) pos = pt[0];
-        if (pt[1] < pos) pos = pt[1];
-        if (qt[0] > neg) neg = qt[0];
-        if (qt[1] > neg) neg = qt[1];
+        best_pos = vminq_f64(best_pos, p);
+        best_neg = vmaxq_f64(best_neg, q);
     }
+
+    double pt[2], qt[2];
+    vst1q_f64(pt, best_pos);
+    vst1q_f64(qt, best_neg);
+    double pos = pt[0] < pt[1] ? pt[0] : pt[1];
+    double neg = qt[0] > qt[1] ? qt[0] : qt[1];
 
     if (mv > 0.0) {
         if (pos < mv) mv = pos;
@@ -359,32 +363,32 @@ long gclab_clamp_soa(const double *mins, const double *maxs, long stride, long n
 #ifdef GCLAB_JNI
 #define FN(name) Java_dev_gclab_kernel_NativeKernel_##name
 
-JNIEXPORT jint JNICALL FN(abiVersion)(JNIEnv *env, jclass cls) {
+JNIEXPORT jint JNICALL FN(abiVersion0)(JNIEnv *env, jclass cls) {
     (void) env; (void) cls;
     return (jint) GCLAB_ABI;
 }
 
-JNIEXPORT jint JNICALL FN(buildPaths)(JNIEnv *env, jclass cls) {
+JNIEXPORT jint JNICALL FN(buildPaths0)(JNIEnv *env, jclass cls) {
     (void) env; (void) cls;
     return (jint) gclab_build_paths();
 }
 
-JNIEXPORT jint JNICALL FN(runtimePaths)(JNIEnv *env, jclass cls) {
+JNIEXPORT jint JNICALL FN(runtimePaths0)(JNIEnv *env, jclass cls) {
     (void) env; (void) cls;
     return (jint) gclab_runtime_paths();
 }
 
-JNIEXPORT jstring JNICALL FN(buildInfo)(JNIEnv *env, jclass cls) {
+JNIEXPORT jstring JNICALL FN(buildInfo0)(JNIEnv *env, jclass cls) {
     (void) cls;
     return (*env)->NewStringUTF(env, gclab_build_info());
 }
 
-JNIEXPORT jint JNICALL FN(clampSoa)(JNIEnv *env, jclass cls,
-                                    jdoubleArray jmins, jdoubleArray jmaxs,
-                                    jint stride, jint n,
-                                    jdoubleArray jentmin, jdoubleArray jentmax,
-                                    jdoubleArray jmotion, jdoubleArray jout,
-                                    jint path) {
+JNIEXPORT jint JNICALL FN(clampSoa0)(JNIEnv *env, jclass cls,
+                                     jdoubleArray jmins, jdoubleArray jmaxs,
+                                     jint stride, jint n,
+                                     jdoubleArray jentmin, jdoubleArray jentmax,
+                                     jdoubleArray jmotion, jdoubleArray jout,
+                                     jint path) {
     (void) cls;
     if (n < 0 || stride < n) return -1;
     if (!jmins || !jmaxs || !jentmin || !jentmax || !jmotion || !jout) return -1;
@@ -415,35 +419,6 @@ JNIEXPORT jint JNICALL FN(clampSoa)(JNIEnv *env, jclass cls,
     if (maxs) (*env)->ReleasePrimitiveArrayCritical(env, jmaxs, maxs, JNI_ABORT);
     if (mins) (*env)->ReleasePrimitiveArrayCritical(env, jmins, mins, JNI_ABORT);
     return hits;
-}
-
-/*
- * Zero-copy entry: the Java side owns direct ByteBuffers, so this path does not
- * copy anything and does not pin the heap. One JNI call per batch of boxes.
- */
-JNIEXPORT jint JNICALL FN(clampSoaDirect)(JNIEnv *env, jclass cls,
-                                          jobject jmins, jobject jmaxs,
-                                          jint stride, jint n,
-                                          jobject jentmin, jobject jentmax,
-                                          jobject jmotion, jobject jout,
-                                          jint path) {
-    (void) cls;
-    if (n < 0 || stride < n) return -1;
-    if (!jmins || !jmaxs || !jentmin || !jentmax || !jmotion || !jout) return -1;
-
-    double *mins = (double *) (*env)->GetDirectBufferAddress(env, jmins);
-    double *maxs = (double *) (*env)->GetDirectBufferAddress(env, jmaxs);
-    double *entmin = (double *) (*env)->GetDirectBufferAddress(env, jentmin);
-    double *entmax = (double *) (*env)->GetDirectBufferAddress(env, jentmax);
-    double *motion = (double *) (*env)->GetDirectBufferAddress(env, jmotion);
-    double *out = (double *) (*env)->GetDirectBufferAddress(env, jout);
-    if (!mins || !maxs || !entmin || !entmax || !motion || !out) return -1;
-
-    if ((*env)->GetDirectBufferCapacity(env, jmins) < (jlong) (3L * stride * 8L)) return -1;
-    if ((*env)->GetDirectBufferCapacity(env, jmaxs) < (jlong) (3L * stride * 8L)) return -1;
-
-    return (jint) gclab_clamp_soa(mins, maxs, (long) stride, (long) n,
-                                  entmin, entmax, motion, out, (int) path);
 }
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
