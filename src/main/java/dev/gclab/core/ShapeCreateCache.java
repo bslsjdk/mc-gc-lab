@@ -22,7 +22,7 @@ import net.minecraft.world.phys.shapes.VoxelShape;
  */
 public final class ShapeCreateCache {
 
-    private static final int BITS = Integer.getInteger("gclab.cache.shapeCreateBits", 12);
+    private static final int BITS = Integer.getInteger("gclab.cache.shapeCreateBits", 11);
     private static final int SIZE = 1 << BITS;
     private static final int MASK = SIZE - 1;
 
@@ -99,5 +99,16 @@ public final class ShapeCreateCache {
         long rate = total == 0 ? 0 : h * 1000 / total;
         System.out.println("[gclab] shape create cache hits=" + h + " misses=" + m
                 + " hitRate=" + (rate / 10) + "." + (rate % 10) + "%");
+    }
+
+    /**
+     * Heap this cache holds per thread, in bytes.
+     *
+     * <p>Reported because a memo table is not free memory: it trades allocation
+     * churn for resident bytes, and the whole point of this mod is a smaller
+     * footprint on a small heap. Numbers here, not adjectives.
+     */
+    public static long footprintBytes() {
+        return (long) key.length * 8 + (long) used.length + (long) value.length * 8;
     }
 }
