@@ -115,6 +115,6 @@ public final class ShapeMoveCache {
      * footprint on a small heap. Numbers here, not adjectives.
      */
     public static long footprintBytes() {
-        return (long) keyShape.length * 8 + (long) keyX.length * 4 + (long) keyY.length * 4 + (long) keyZ.length * 4 + (long) value.length * 8;
+        return (long) SIZE * 28;
     }
 }
