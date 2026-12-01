@@ -102,6 +102,35 @@ public final class NativeBench {
                     if (bad < 5) {
                         System.out.println("batch bit mismatch n=" + n + " index=" + i
                                 + " java=" + ref[i] + " native=" + nat[i]);
+                        // Decisive split: is it the vector path, or the C scalar path
+                        // disagreeing with Java? A dump of the exact inputs lets the
+                        // next run be a fix instead of another guess.
+                        double[] cscalar = new double[batch * 3];
+                        int hs = Clamp.clampBatchNative(mins, maxs, STRIDE, n, entmin, entmax,
+                                motion, cscalar, batch, NativeKernel.PATH_SCALAR);
+                        boolean scalarAgrees = hs == hr;
+                        for (int k = 0; scalarAgrees && k < batch * 3; k++) {
+                            if (Double.doubleToRawLongBits(ref[k]) != Double.doubleToRawLongBits(cscalar[k])) {
+                                scalarAgrees = false;
+                            }
+                        }
+                        System.out.println("  c_scalar_agrees_with_java=" + scalarAgrees
+                                + " hits=" + hs + "/" + hr);
+                        int b = i / 3, a = i % 3;
+                        int o1 = (a + 1) % 3, o2 = (a + 2) % 3;
+                        System.out.println("  entity=" + b + " axis=" + a
+                                + " motion=" + motion[i]
+                                + " emin=" + entmin[i] + " emax=" + entmax[i]);
+                        for (int k = 0; k < n; k++) {
+                            double lo1 = entmin[b * 3 + o1], hi1 = entmax[b * 3 + o1];
+                            double lo2 = entmin[b * 3 + o2], hi2 = entmax[b * 3 + o2];
+                            if (!(lo1 < maxs[o1 * STRIDE + k] && hi1 > mins[o1 * STRIDE + k])) continue;
+                            if (!(lo2 < maxs[o2 * STRIDE + k] && hi2 > mins[o2 * STRIDE + k])) continue;
+                            System.out.println("  cand box=" + k
+                                    + " mn=" + mins[a * STRIDE + k] + " mx=" + maxs[a * STRIDE + k]
+                                    + " cpos=" + (mins[a * STRIDE + k] - entmax[i])
+                                    + " cneg=" + (maxs[a * STRIDE + k] - entmin[i]));
+                        }
                     }
                     bad++;
                     break;
@@ -127,6 +156,8 @@ public final class NativeBench {
 
         System.out.println("[gclab] parity cases=" + cases + " mismatches=" + bad
                 + " single_mismatches=" + singleBad);
+        System.out.println("[gclab] vector-path fallbacks to scalar: " + NativeKernel.fallbackCount()
+                + " (axes where a candidate crossed zero and would have flipped direction)");
         if (bad != 0) throw new IllegalStateException("native batch kernel is not bit-identical to the reference");
         if (singleBad != 0) throw new IllegalStateException("native single kernel is not bit-identical to the reference");
 
