@@ -88,9 +88,30 @@ int gclab_build_paths(void) {
 }
 
 #if defined(GCLAB_X86) && (defined(__GNUC__) || defined(__clang__))
+#  include <cpuid.h>
+
+/*
+ * AVX2 detection without a libgcc symbol. __builtin_cpu_supports() reaches for
+ * __cpu_model, which is not PIC-safe when the object is linked into a shared
+ * library by a cross toolchain, and the linker refuses it. Reading CPUID directly
+ * has no external reference, so the same code links everywhere.
+ *
+ * Both conditions matter: the CPU must have AVX2, and the OS must have enabled
+ * YMM state saving (XCR0 bits 1 and 2), otherwise the first AVX2 instruction
+ * faults. Checking only the CPUID bit is the classic way to crash on old kernels.
+ */
 static int gclab_have_avx2(void) {
-    __builtin_cpu_init();
-    return __builtin_cpu_supports("avx2") ? 1 : 0;
+    unsigned int eax, ebx, ecx, edx;
+    if (__get_cpuid_max(0, 0) < 7) return 0;
+    if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx)) return 0;
+    if ((ecx & (1u << 27)) == 0) return 0;   /* OSXSAVE */
+    if ((ecx & (1u << 28)) == 0) return 0;   /* AVX */
+    unsigned int lo, hi;
+    __asm__ __volatile__("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+    (void) hi;
+    if ((lo & 0x6u) != 0x6u) return 0;       /* XMM and YMM state enabled */
+    __cpuid_count(7, 0, eax, ebx, ecx, edx);
+    return (ebx & (1u << 5)) ? 1 : 0;        /* AVX2 */
 }
 #endif
 
