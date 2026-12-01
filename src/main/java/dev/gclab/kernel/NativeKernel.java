@@ -28,7 +28,7 @@ public final class NativeKernel {
     public static final String LIB_PROPERTY = "gclab.native.lib";
 
     /** ABI this Java side was compiled against. The C side reports the same number. */
-    public static final int EXPECTED_ABI = 5;
+    public static final int EXPECTED_ABI = 6;
 
     public static final int PATH_SCALAR = 1;
     public static final int PATH_AVX2 = 2;
@@ -219,16 +219,25 @@ public final class NativeKernel {
     private static native String buildInfo0();
 
     /**
-     * How many axes the vector path had to hand back to the scalar loop because a
-     * candidate crossed zero and would have flipped the direction. Reported, not
-     * hidden: if this is a large fraction of calls, the vector path is not doing the
-     * work it appears to do.
+     * How many axes went down the vector path versus the scalar one. Reported, not
+     * hidden: if the vector count stays at zero on a machine that advertises AVX2 or
+     * NEON, the vector code is not running and the benchmark is comparing Java with
+     * C scalar code while calling it a vector win.
      */
-    private static native long fallbackCount0();
+    private static native long axesScalar0();
 
-    public static long fallbackCount() {
+    private static native long axesVector0();
+
+    /** Axes resolved by the C scalar loop since load, or -1 when not loaded. */
+    public static long axesScalar() {
         init();
-        return loaded ? fallbackCount0() : -1L;
+        return loaded ? axesScalar0() : -1L;
+    }
+
+    /** Axes resolved by the AVX2/NEON loop since load, or -1 when not loaded. */
+    public static long axesVector() {
+        init();
+        return loaded ? axesVector0() : -1L;
     }
 
     /**
