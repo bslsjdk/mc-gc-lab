@@ -1,0 +1,123 @@
+package dev.gclab.kernel;
+
+/**
+ * The reference implementation of the density kernel, plus dispatch to the native
+ * one when it is available.
+ *
+ * <p>The reference is not a fallback for convenience, it is the definition. The C
+ * kernel has to agree with this method bit for bit on every input, and the CI
+ * harness proves that on NaN, signed zero, subnormals, exact touches and huge
+ * magnitudes. If the two ever disagree, the native path is wrong even when its
+ * answer looks more sensible.
+ *
+ * <p>Semantics, per axis {@code a} with {@code o1=(a+1)%3}, {@code o2=(a+2)%3}:
+ * <pre>
+ *   mv = motion[a]
+ *   for each box i that strictly overlaps the entity on o1 and o2:
+ *     if mv &gt; 0: cand = mins[a][i] - entmax[a]; keep if cand &gt;= -EPS and cand &lt; mv
+ *     if mv &lt; 0: cand = maxs[a][i] - entmin[a]; keep if cand &lt;= +EPS and cand &gt; mv
+ *   out[a] = mv
+ * </pre>
+ *
+ * <p>That is exactly the shape of {@code AABB#collide} in the game: motion is
+ * clipped by the nearest face in the direction of travel, boxes that do not
+ * overlap on the other two axes are ignored, and a small epsilon keeps an entity
+ * from sticking to a face it is already touching.
+ *
+ * <p>Allocation free. No boxing, no streams, no temporaries.
+ */
+public final class Clamp {
+
+    public static final double EPS = 1.0e-7;
+
+    /** Counters, so a benchmark can prove the native path actually ran. */
+    public static long javaCalls;
+    public static long nativeCalls;
+    public static long nativeFallbacks;
+
+    private Clamp() {}
+
+    /**
+     * Java reference. {@code mins}/{@code maxs} are three contiguous arrays of
+     * length {@code 3*stride}; only the first {@code n} entries of each are read.
+     *
+     * @return number of axes whose motion was clipped
+     */
+    public static int reference(double[] mins, double[] maxs, int stride, int n,
+                                double[] entmin, double[] entmax,
+                                double[] motion, double[] out) {
+        javaCalls++;
+        out[0] = motion[0];
+        out[1] = motion[1];
+        out[2] = motion[2];
+        int hits = 0;
+        for (int a = 0; a < 3; a++) {
+            int o1 = (a + 1) % 3;
+            int o2 = (a + 2) % 3;
+            double lo1 = entmin[o1], hi1 = entmax[o1];
+            double lo2 = entmin[o2], hi2 = entmax[o2];
+            double eminA = entmin[a], emaxA = entmax[a];
+            int baseA = a * stride, base1 = o1 * stride, base2 = o2 * stride;
+            double mv = out[a];
+
+            if (mv > 0.0) {
+                for (int i = 0; i < n; i++) {
+                    if (!(lo1 < maxs[base1 + i] && hi1 > mins[base1 + i])) continue;
+                    if (!(lo2 < maxs[base2 + i] && hi2 > mins[base2 + i])) continue;
+                    double cand = mins[baseA + i] - emaxA;
+                    if (cand >= -EPS && cand < mv) mv = cand;
+                }
+            } else if (mv < 0.0) {
+                for (int i = 0; i < n; i++) {
+                    if (!(lo1 < maxs[base1 + i] && hi1 > mins[base1 + i])) continue;
+                    if (!(lo2 < maxs[base2 + i] && hi2 > mins[base2 + i])) continue;
+                    double cand = maxs[baseA + i] - eminA;
+                    if (cand <= EPS && cand > mv) mv = cand;
+                }
+            }
+            if (mv != out[a]) hits++;
+            out[a] = mv;
+        }
+        return hits;
+    }
+
+    /**
+     * Native when it is loaded and the request fits, reference otherwise.
+     *
+     * <p>The fallback is silent on purpose <em>only</em> when the mode is
+     * {@code auto}: a server without the right library should still run. In
+     * {@code require} mode {@link NativeKernel} has already thrown at startup, so
+     * this method cannot quietly do less than it claims.
+     */
+    public static int clamp(double[] mins, double[] maxs, int stride, int n,
+                            double[] entmin, double[] entmax,
+                            double[] motion, double[] out) {
+        if (!NativeKernel.loaded()) {
+            nativeFallbacks++;
+            return reference(mins, maxs, stride, n, entmin, entmax, motion, out);
+        }
+        int hits = NativeKernel.clampSoa0(mins, maxs, stride, n, entmin, entmax, motion, out, 0);
+        if (hits < 0) {
+            nativeFallbacks++;
+            return reference(mins, maxs, stride, n, entmin, entmax, motion, out);
+        }
+        nativeCalls++;
+        return hits;
+    }
+
+    /** Forces the native path, for the parity harness. Returns -1 if unavailable. */
+    public static int clampNative(double[] mins, double[] maxs, int stride, int n,
+                                  double[] entmin, double[] entmax,
+                                  double[] motion, double[] out, int path) {
+        if (!NativeKernel.loaded()) return -1;
+        int hits = NativeKernel.clampSoa0(mins, maxs, stride, n, entmin, entmax, motion, out, path);
+        if (hits >= 0) nativeCalls++;
+        return hits;
+    }
+
+    public static void report() {
+        System.out.println("[gclab] clamp calls java=" + javaCalls
+                + " native=" + nativeCalls + " fallback=" + nativeFallbacks
+                + " backend=" + (NativeKernel.loaded() ? "native" : "java"));
+    }
+}
