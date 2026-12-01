@@ -86,6 +86,46 @@ declare -A TARGETS=(
     ["macos-aarch64"]="aarch64-macos|libgclab_kernel.dylib|dylib|darwin"
 )
 
+# The JDK ships jni.h plus exactly one platform's jni_md.h, so cross-compiling to
+# Windows or macOS dies on a missing jni_md.h. These shims are the whole of what
+# jni_md.h has to provide, written out per target instead of borrowing the host's.
+write_jni_md() {
+    local dir="$1" family="$2"
+    mkdir -p "$dir"
+    case "$family" in
+        win32)
+            cat > "$dir/jni_md.h" <<'HDR'
+#ifndef _JAVASOFT_JNI_MD_H_
+#define _JAVASOFT_JNI_MD_H_
+#define JNIEXPORT __declspec(dllexport)
+#define JNIIMPORT __declspec(dllimport)
+#define JNICALL __stdcall
+typedef long jint;
+typedef __int64 jlong;
+typedef signed char jbyte;
+#endif
+HDR
+            ;;
+        *)
+            cat > "$dir/jni_md.h" <<'HDR'
+#ifndef _JAVASOFT_JNI_MD_H_
+#define _JAVASOFT_JNI_MD_H_
+#define JNIEXPORT __attribute__((visibility("default")))
+#define JNIIMPORT
+#define JNICALL
+typedef int jint;
+#ifdef _LP64
+typedef long jlong;
+#else
+typedef long long jlong;
+#endif
+typedef signed char jbyte;
+#endif
+HDR
+            ;;
+    esac
+}
+
 manifest="$OUT/manifest.txt"
 : > "$manifest"
 
@@ -93,6 +133,12 @@ for name in "${!TARGETS[@]}"; do
     IFS='|' read -r triple libname ext jnidir <<< "${TARGETS[$name]}"
     mkdir -p "$OUT/$name"
     dest="$OUT/$name/$libname"
+    shim="$OUT/$name/.jni"
+    write_jni_md "$shim" "$jnidir"
+    # jni.h itself has to live next to the shim: it includes "jni_md.h" with
+    # quotes, so the compiler looks in jni.h's own directory first. Copying jni.h
+    # into the shim directory is what makes the shim win over the host's header.
+    cp "$JDK_INC/jni.h" "$shim/jni.h"
 
     if [ -z "$ZIG" ]; then
         note "$name: skipped (no zig toolchain)"
@@ -111,7 +157,7 @@ for name in "${!TARGETS[@]}"; do
     log="$OUT/$name/build.log"
     if "$ZIG" cc -target "$triple" $CFLAGS $extra \
             -DGCLAB_JNI \
-            -I"$JDK_INC" -I"$JDK_INC/$jnidir" \
+            -I"$shim" -I"$JDK_INC" -I"$JDK_INC/$jnidir" \
             -o "$dest" "$SRC" >"$log" 2>&1; then
         size=$(wc -c < "$dest" | tr -d ' ')
         note "$name: ok ($size bytes)"
