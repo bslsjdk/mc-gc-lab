@@ -156,8 +156,8 @@ public final class NativeBench {
 
         System.out.println("[gclab] parity cases=" + cases + " mismatches=" + bad
                 + " single_mismatches=" + singleBad);
-        System.out.println("[gclab] vector-path fallbacks to scalar: " + NativeKernel.fallbackCount()
-                + " (axes where a candidate crossed zero and would have flipped direction)");
+        System.out.println("[gclab] axes resolved: scalar=" + NativeKernel.axesScalar()
+                + " vector=" + NativeKernel.axesVector());
         if (bad != 0) throw new IllegalStateException("native batch kernel is not bit-identical to the reference");
         if (singleBad != 0) throw new IllegalStateException("native single kernel is not bit-identical to the reference");
 
@@ -243,6 +243,8 @@ public final class NativeBench {
                 ? NativeKernel.PATH_AVX2
                 : ((runtime & NativeKernel.PATH_NEON) != 0 ? NativeKernel.PATH_NEON : NativeKernel.PATH_SCALAR);
         System.out.println("[gclab] vector path in use: 0x" + Integer.toHexString(bestPath));
+        long vecBefore = NativeKernel.axesVector();
+        long scaBefore = NativeKernel.axesScalar();
 
         // Batch shape: the design this kernel is built for.
         double worstBatch = Double.MAX_VALUE;
@@ -285,6 +287,19 @@ public final class NativeBench {
         if (worstBatch < 1.5) {
             throw new IllegalStateException("native batch kernel is only " + worstBatch
                     + "x faster: not worth a native dependency");
+        }
+        long vecAfter = NativeKernel.axesVector();
+        long scaAfter = NativeKernel.axesScalar();
+        long vecDelta = vecAfter - vecBefore;
+        System.out.println("[gclab] axes in speed run: vector=" + vecDelta
+                + " scalar=" + (scaAfter - scaBefore));
+        boolean vectorCapable = (runtime & (NativeKernel.PATH_AVX2 | NativeKernel.PATH_NEON)) != 0;
+        if (vectorCapable && vecDelta == 0) {
+            throw new IllegalStateException("CPU advertises a vector path but no axis used it: "
+                    + "the AVX2/NEON code is dead and the speedup is plain C scalar");
+        }
+        if (vecDelta == 0) {
+            System.out.println("[gclab] note: no vector path on this CPU, speedup is C scalar vs Java");
         }
         if (singleRatio > 1.0) {
             System.out.println("[gclab] note: per-entity calls now beat Java (" + singleRatio
