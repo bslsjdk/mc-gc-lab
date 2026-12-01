@@ -115,6 +115,6 @@ public final class AabbExpandCache {
      * footprint on a small heap. Numbers here, not adjectives.
      */
     public static long footprintBytes() {
-        return (long) key.length * 8 + (long) used.length + (long) value.length * 8;
+        return (long) SIZE * 81;
     }
 }
