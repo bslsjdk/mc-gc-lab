@@ -13,37 +13,76 @@ smooth world and a 400 ms stall every few seconds.
 
 ## Results so far
 
-Measured on a real NeoForge dedicated server in CI — fresh superflat world, fixed
-seed, 2400 measured ticks per run, baseline and optimized in the same job. Three
-memo caches on the vanilla collision path, **four independent runs**:
+Two rigs, because one was not enough.
+
+### Real generated terrain (what a player actually loads)
+
+Normal world, fixed seed, structures on, force-load rings 7→16 growing through the
+measured window so chunk generation never stops. 2400 measured ticks each, baseline
+and optimized in the same job, `chunk_gen` drift 0.33% (same work):
+
+| metric | baseline | optimized | |
+| --- | --- | --- | --- |
+| allocation | 515,113 B/tick | 452,124 B/tick | **-12.23%** |
+| tick p99 | 4.23 ms | 3.10 ms | **-26.7%** |
+| tick p50 | 1.75 ms | 1.58 ms | -9.7% |
+| tick max | 7.86 ms | 9.95 ms | +27% |
+
+This is the first rig where **p99 improved**. On flat ground it always got slightly
+worse; generating terrain is the workload that actually hammers the coordinate and
+bounding-box paths these caches serve.
+
+### Superflat (clean A/B, five runs)
 
 | run | baseline B/tick | optimized B/tick | drop | p99 |
 | --- | --- | --- | --- | --- |
 | 1 (2 caches) | 860,280 | 629,163 | 26.73% | +2.4% |
 | 2 (3 caches) | 883,967 | 639,738 | 27.63% | +14.0% |
-| 3 (3 caches, default on) | 869,043 | 643,608 | 25.94% | +13.6% |
-| 4 (+ parity test code) | 851,912 | 723,459 | **15.08%** | +13.7% |
-| 5 (same code as 4) | 844,124 | 718,488 | **14.88%** | +12.7% |
+| 3 (default on) | 869,043 | 643,608 | 25.94% | +13.6% |
+| 4 (+ parity test) | 851,912 | 723,459 | 15.08% | +13.7% |
+| 5 (same code as 4) | 844,124 | 718,488 | 14.88% | +12.7% |
+| 6 (5 caches, smaller tables) | 847,738 | 643,588 | 24.08% | +11.0% |
 
-So the honest number is **15–28% less allocation**, not one flattering figure. The runs
-cluster: three at 26–28%, two at 15%. Same optimization code throughout, so the width
-is real, and the extra ~100 KB/tick in the 15% runs sits in the entity phase where the
-caches are demonstrably working — an unmeasured second allocation site, not a cache
-regression. It is listed as an open lead rather than papered over.
+**Honest range: 12–28% less allocation per tick**, depending on the world. The
+superflat runs cluster into 26–28% and 15%, same optimization code throughout; the
+difference is a `CallbackInfoReturnable` that escape analysis sometimes removes and
+sometimes does not, worth ~74 KB/tick — this mod's own cost, written down rather than
+hidden. On real terrain the drop is smaller because more of the tick is chunk
+generation, which runs on worker threads and is not touched by these caches.
 
-Two things are written down instead of hidden:
+Two caveats, also written down:
 
-- **p99 got slightly worse** in all five runs (+2.4% to +14%). The lookups cost a fixed
-  amount on the hottest path; the gain is in the tail, not the median.
-- **The GC pause numbers are not yet reliable.** Three runs showed total pause falling
-  by three quarters; one was a wash, one went *up* (9.0 → 50.0 ms) with unchanged
-  code, because a handful of young collections inside 2400 ticks is too small a
-  sample. Do not quote the -78% as a result — it was three-of-five, not a law.
+- **p99 is not uniformly better.** It got slightly worse on all six superflat runs
+  (+2.4% to +14%) and clearly better on real terrain (-26.7%).
+- **GC pause numbers are not yet a result.** Across runs the total pause has gone
+  down 78%, stayed flat, and gone up. 3–7 young collections inside 2400 ticks is too
+  small a sample. Do not buy this mod for a pause number.
 
-What held in every run is the direct count: bytes per tick falls, every cache above
-86% hit rate, every baseline cache cold. See
-[OPTIMIZATIONS.md](OPTIMIZATIONS.md) for the method, the A/B gates, per-cache numbers,
-the collision parity test, and the two attempts that were rejected with reasons.
+### What the five optimizations are
+
+Two of them go one level below the call site, because the profile said the biggest
+source was a data structure rebuilt on every read:
+
+| optimization | what it stops rebuilding | measured |
+| --- | --- | --- |
+| `shape-coords-cache` | `CubeVoxelShape#getCoords` → `OffsetDoubleList` + `CubePointRange`, **15.9% of all samples** | 99.4% hit rate |
+| `aabb-expand-cache` | `AABB#expandTowards` → new `AABB` per call | 80.8% hit rate |
+| `voxelshape-move-cache` | whole-block `VoxelShape.move` | 82.2% hit rate |
+| `shape-create-cache` | `Shapes.create(AABB)` | 80.2% hit rate |
+| `aabb-inflate-cache` | `AABB#inflate(double)` | 79.4% hit rate |
+
+All are pure-function memos of values vanilla itself produced, keyed bit-exactly,
+per thread, bounded. Total table footprint is printed at shutdown and is **535 KB per
+thread**, allocated lazily — a thread that never runs collision code never pays.
+
+Correctness: a separate CI job runs 3,174 deterministic collision queries on a
+non-cubic terrain (stairs, slabs, fences, walls, cauldron, hopper, water, scaffolding)
+with the caches off and on, and requires the answers — solidity, hit count, movement,
+freedom — to be bit-identical. `PARITY OK` on every run.
+
+See [OPTIMIZATIONS.md](OPTIMIZATIONS.md) for the method, the A/B gates, per-cache
+numbers, the allocation profile that motivated each one, and the two rejected
+attempts.
 
 ## Install
 
