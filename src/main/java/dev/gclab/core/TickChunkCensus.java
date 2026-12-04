@@ -30,6 +30,7 @@ public final class TickChunkCensus {
     private static long sections;
     private static long sectionsTicking;
     private static long fluidQueries;
+    private static long fluidAnswered;
     private static long fluidTicking;
 
     private static int depth;
@@ -58,9 +59,16 @@ public final class TickChunkCensus {
         if (ticking) sectionsTicking++;
     }
 
-    public static void fluidQuery(boolean ticking) {
+    /** One call, counted before the body runs, so a memo cannot hide it. */
+    public static void fluidQuery() {
         if (!ON) return;
         fluidQueries++;
+    }
+
+    /** One call that actually reached vanilla, and what it answered. */
+    public static void fluidAnswered(boolean ticking) {
+        if (!ON) return;
+        fluidAnswered++;
         if (ticking) fluidTicking++;
     }
 
@@ -73,10 +81,10 @@ public final class TickChunkCensus {
         double nsPerFluid = fluidQueries == 0 ? 0.0 : (double) chunkNanos / fluidQueries;
         System.out.printf(Locale.ROOT,
                 "[gclab] tickchunk census chunks=%d sections=%d sections_ticking=%d "
-                        + "fluid_queries=%d fluid_ticking=%d "
+                        + "fluid_queries=%d fluid_answered=%d fluid_ticking=%d "
                         + "time_ms=%.1f tick_ms=%.1f share=%.2f%% ns_per_fluid_query=%.1f%n",
                 chunkCalls, sections, sectionsTicking,
-                fluidQueries, fluidTicking,
+                fluidQueries, fluidAnswered, fluidTicking,
                 chunkNanos / 1_000_000.0, tick / 1_000_000.0,
                 tick == 0 ? 0.0 : chunkNanos * 100.0 / tick, nsPerFluid);
     }
