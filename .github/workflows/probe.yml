@@ -29,20 +29,18 @@ jobs:
           echo "MC=$MC" >> "$GITHUB_ENV"
       - name: Dump
         run: |
-          set -uo pipefail
           J="javap -p -c -classpath $MC"
-          rm -rf /tmp/mc && mkdir -p /tmp/mc && unzip -qo "$MC" -d /tmp/mc
-          echo '===A callers of betweenClosedStream'
-          grep -rl 'betweenClosedStream' /tmp/mc --include=*.class | sed 's#/tmp/mc/##' | head -20
-          echo '===B callers of getBlockRandomPos'
-          grep -rl 'getBlockRandomPos' /tmp/mc --include=*.class | sed 's#/tmp/mc/##' | head -20
-          echo '===C InsideBlockEffectApplier classes'
-          ls /tmp/mc/net/minecraft/world/level/block/entity/ | grep -i insideblock
+          echo '===A SimpleBitStorage'
+          javap -p -classpath "$MC" net.minecraft.util.SimpleBitStorage
+          echo '===B get'
+          $J net.minecraft.util.SimpleBitStorage | sed -n '/public int get(int)/,/^$/p'
+          echo '===C cellIndex'
+          $J net.minecraft.util.SimpleBitStorage | sed -n '/cellIndex/,/^$/p'
           echo '===D PalettedContainer.get'
-          $J 'net.minecraft.world.level.chunk.PalettedContainer' | sed -n '/public T get(int, int, int)/,/^$/p' | head -60
-          echo '===E SimpleBitStorage.get'
-          $J 'net.minecraft.util.SimpleBitStorage' | sed -n '/public int get(int)/,/^$/p' | head -60
-          echo '===F SimpleBitStorage fields'
-          javap -p -classpath "$MC" 'net.minecraft.util.SimpleBitStorage' | head -20
-          echo '===G Entity.checkInsideBlocks'
-          $J 'net.minecraft.world.entity.Entity' | sed -n '/checkInsideBlocks()/,/^$/p' | head -60
+          $J net.minecraft.world.level.chunk.PalettedContainer | sed -n '/public T get(int, int, int)/,/^$/p'
+          echo '===E PalettedContainer.get(int)'
+          $J net.minecraft.world.level.chunk.PalettedContainer | sed -n '/public T get(int)/,/^$/p'
+          echo '===F CrudeIncrementalIntIdentityHashBiMap.byId'
+          $J net.minecraft.util.CrudeIncrementalIntIdentityHashBiMap | sed -n '/byId/,/^$/p'
+          echo '===G LevelChunkSection.getBlockState'
+          $J net.minecraft.world.level.chunk.LevelChunkSection | sed -n '/public net.minecraft.world.level.block.state.BlockState getBlockState/,/^$/p'
