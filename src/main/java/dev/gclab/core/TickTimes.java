@@ -144,6 +144,13 @@ public final class TickTimes {
                 gcCount, ms(gcTotalNanos), ms(gcMaxNanos));
     }
 
+    /** Total wall time of every recorded tick, for share-of-tick arithmetic. */
+    public static synchronized long totalNanos() {
+        long sum = 0;
+        for (int i = 0; i < size; i++) sum += RING[i];
+        return sum;
+    }
+
     /** Accumulated pause time is what turns an allocation rate into a stutter. */
     public static synchronized long gcTotalMillis() {
         return gcTotalNanos / 1_000_000L;
