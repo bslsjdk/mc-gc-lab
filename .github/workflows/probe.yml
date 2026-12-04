@@ -31,18 +31,17 @@ jobs:
         run: |
           set -uo pipefail
           J="javap -p -c -classpath $MC"
-          echo '===A initCache'
-          $J 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' | sed -n '/public void initCache/,/^$/p' | head -140
-          echo '===B Cache class'
-          javap -p -classpath "$MC" 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase$Cache'
-          echo '===C fluid ticking'
-          for c in net.minecraft.world.level.material.Fluid net.minecraft.world.level.material.EmptyFluid net.minecraft.world.level.material.WaterFluid net.minecraft.world.level.material.LavaFluid net.minecraft.world.level.material.FlowingFluid ; do
-            echo "--- $c"
-            $J "$c" | sed -n '/isRandomlyTicking/,/^$/p' | head -14
-          done
-          echo '===D getFluidState'
-          $J 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' | sed -n '/public net.minecraft.world.level.material.FluidState getFluidState/,/^$/p' | head -20
-          echo '===E fence shape'
-          $J net.minecraft.world.level.block.FenceBlock | sed -n '/getShape\|getCollisionShape/,/^$/p' | head -70
-          echo '===F BlockBehaviour default getCollisionShape'
-          $J net.minecraft.world.level.block.state.BlockBehaviour | sed -n '/getCollisionShape(/,/^$/p' | head -40
+          echo '===A BlockStateBase.getCollisionShape'
+          $J 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' | sed -n '/getCollisionShape(/,/^$/p' | head -80
+          echo '===B BlockStateBase fields'
+          javap -p -classpath "$MC" 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' | head -60
+          echo '===C StepBasedCollector'
+          javap -p -classpath "$MC" 'net.minecraft.world.level.block.entity.InsideBlockEffectApplier$StepBasedCollector'
+          echo '===D flushStep'
+          $J 'net.minecraft.world.level.block.entity.InsideBlockEffectApplier$StepBasedCollector' | sed -n '/flushStep/,/^$/p' | head -80
+          echo '===E apply'
+          $J 'net.minecraft.world.level.block.entity.InsideBlockEffectApplier$StepBasedCollector' | sed -n '/public void apply/,/^$/p' | head -60
+          echo '===F Entity.getOnPos'
+          $J net.minecraft.world.entity.Entity | sed -n '/getOnPos(/,/^$/p' | head -40
+          echo '===G BlockPos.atY'
+          $J net.minecraft.core.BlockPos | sed -n '/atY/,/^$/p' | head -20
