@@ -25,10 +25,10 @@ import java.util.concurrent.atomic.AtomicLong;
  *       {@code gclab.optimize=false}, so the A/B baseline stays cold.</li>
  * </ul>
  *
- * <p>{@code compared} and {@code mismatches} are exact enough for a gate: the
- * compared count is written from one thread at a time per sample and only read at
- * shutdown, and mismatches use an atomic because a mismatch is a correctness bug
- * that must never be lost.
+ * <p>Report shapes differ on purpose, so a log cannot be read as proof of work that
+ * did not happen: {@code off} prints {@code calls=0}, {@code parity} prints the full
+ * call count, {@code fast} prints only the sampled count — the number it actually
+ * measured.
  */
 public final class BitStorageParity {
 
@@ -65,7 +65,7 @@ public final class BitStorageParity {
 
     public static boolean off() { return "off".equals(MODE) || "false".equals(MODE); }
 
-    /** Counts one call. Only called in parity mode, where the count is the point. */
+    /** Counts one call. Only called in parity mode, where the total is the point. */
     public static void called() {
         calls++;
     }
@@ -94,9 +94,15 @@ public final class BitStorageParity {
     public static long mismatches() { return MISMATCHES.get(); }
 
     public static void report() {
+        String tail = firstMismatch == null ? "" : " first=" + firstMismatch;
+        if (fast()) {
+            System.out.printf(Locale.ROOT,
+                    "[gclab] bitstorage mode=fast compared=%d sample_mask=%d mismatches=%d%s%n",
+                    compared, SAMPLE_MASK, MISMATCHES.get(), tail);
+            return;
+        }
         System.out.printf(Locale.ROOT,
                 "[gclab] bitstorage mode=%s calls=%d compared=%d sample_mask=%d mismatches=%d%s%n",
-                MODE, calls, compared, SAMPLE_MASK, MISMATCHES.get(),
-                firstMismatch == null ? "" : " first=" + firstMismatch);
+                MODE, calls, compared, SAMPLE_MASK, MISMATCHES.get(), tail);
     }
 }
