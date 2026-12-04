@@ -8,6 +8,7 @@ import dev.gclab.core.AabbInflateCache;
 import dev.gclab.core.AabbExpandCache;
 import dev.gclab.core.CoordsCache;
 import dev.gclab.core.CollideCensus;
+import dev.gclab.core.CpuProfile;
 import dev.gclab.core.ShapeCreateCache;
 import dev.gclab.core.ShapeMoveCache;
 import dev.gclab.core.WorldFingerprint;
@@ -158,6 +159,7 @@ public final class TickAllocProbe {
         CollideCensus.report();
         Counters.report();
         AllocProfile.stopAndReport();
+        CpuProfile.stopAndReport();
         System.out.println("[gclab] stopped");
         server.halt(false);
     }
@@ -182,6 +184,7 @@ public final class TickAllocProbe {
                 // class ranking and phase numbers describe the same window.
                 TickTimes.reset();
                 AllocProfile.start();
+                CpuProfile.start();
                 System.out.println("[gclab] warmup finished, measuring starts now");
             }
             return;
