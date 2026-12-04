@@ -2,6 +2,7 @@ package dev.gclab.mixin;
 
 import dev.gclab.core.FluidTickingCache;
 import dev.gclab.core.Opt;
+import dev.gclab.core.TickChunkCensus;
 import net.minecraft.world.level.material.FluidState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
@@ -36,6 +37,10 @@ public abstract class FluidTickingMixin {
     @Inject(method = "isRandomlyTicking()Z", at = @At("HEAD"),
             cancellable = true, require = 0)
     private void gclab$tickingHead(CallbackInfoReturnable<Boolean> cir) {
+        // Counted before the flag check and before any cancel, so the number is the
+        // same whether the memo is on or off. Without that, the two runs in the A/B
+        // would report different workloads and the comparison would be void.
+        TickChunkCensus.fluidQuery();
         if (!Opt.enabled()) return;
         byte cached = gclab$ticking;
         if (cached != 0) {
