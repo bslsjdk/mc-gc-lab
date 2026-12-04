@@ -19,23 +19,24 @@ Two rigs, because one was not enough.
 
 Normal world, fixed seed, structures on, force-load rings 6→16 growing through the
 measured window so chunk generation never stops. 2400 measured ticks each, baseline
-and optimized in the same job, `chunk_gen` drift 1.61% (same work):
+and optimized in the same job, `chunk_gen` drift 1.12% (same work):
 
 | metric | baseline | optimized | |
 | --- | --- | --- | --- |
-| allocation | 476,592 B/tick | 433,660 B/tick | **-9.01%** |
-| tick p50 | 1.22 ms | 1.51 ms | +23.8% |
-| tick p99 | 2.79 ms | 2.98 ms | +6.8% |
-| tick max | 9.28 ms | 9.33 ms | flat |
+| allocation | 469,225 B/tick | 445,862 B/tick | **-4.98%** |
+| tick p50 | 1.99 ms | 2.33 ms | +17.1% |
+| tick p99 | 3.48 ms | 3.79 ms | +8.9% |
+| tick max | 13.77 ms | 13.04 ms | -5.3% |
 | young GC | 8 | 6 | -2 |
-| GC total | 49.0 ms | 42.0 ms | -14% (small sample) |
+| GC total | 52.0 ms | 73.0 ms | +21 ms (noise) |
 
 Same jar also drops 21.24% on the superflat smoke run (`population drift 0.00%`).
 
-Earlier real-terrain run (`46657897206`) measured -12.23% and p99 -26.7%. The drop
-moves with how much of the window is chunk generation; p99 has gone both ways. The
-honest range on real terrain is **9–12% less allocation per tick**, and tail latency
-is not a promise.
+Same code, three real-terrain runs: **-12.23%, -9.01%, -4.98%**. The spread is
+run-to-run variance (chunk generation share differs by a couple of points between
+runs), not three different builds. The honest floor is **~5% less allocation per tick
+on real terrain**, with -9% typical; tail latency has gone both ways and is not a
+promise.
 
 ### Superflat (clean A/B, five runs)
 
