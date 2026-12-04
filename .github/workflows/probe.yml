@@ -17,38 +17,34 @@ jobs:
         with:
           gradle-version: '9.2.0'
 
-      - name: Build (downloads the mapped Minecraft jar)
+      - name: Build
         run: gradle --no-daemon build -x test
 
-      - name: Locate the mapped Minecraft jar
+      - name: Locate mapped jar
         run: |
           set -euo pipefail
           MC=""
           while IFS= read -r j; do
-            if unzip -l "$j" 2>/dev/null | grep -q 'net/minecraft/world/level/CollisionGetter.class'; then
-              MC="$j"; break
-            fi
+            if unzip -l "$j" 2>/dev/null | grep -q 'net/minecraft/world/phys/shapes/DiscreteVoxelShape.class'; then MC="$j"; break; fi
           done < <(find "$HOME/.gradle" "$PWD" -name '*.jar' -size +10M 2>/dev/null)
-          test -n "$MC" || { echo 'no mapped minecraft jar found'; exit 1; }
+          test -n "$MC"
           echo "MC=$MC" >> "$GITHUB_ENV"
 
-      - name: Bytecode of the collision path
+      - name: Dump
         run: |
           set -euo pipefail
-          echo '########## Entity.collideWithShapes'
-          javap -p -c -classpath "$MC" net.minecraft.world.entity.Entity 2>&1 \
-            | awk '/private static net.minecraft.world.phys.Vec3 collideWithShapes/,/^$/' | head -120
-          echo '########## Entity.collide(Vec3)'
-          javap -p -c -classpath "$MC" net.minecraft.world.entity.Entity 2>&1 \
-            | awk '/private net.minecraft.world.phys.Vec3 collide\(net.minecraft.world.phys.Vec3\)/,/^$/' | head -160
-          echo '########## Shapes.collide'
-          javap -p -c -classpath "$MC" net.minecraft.world.phys.shapes.Shapes 2>&1 \
-            | awk '/public static double collide\(/,/^$/' | head -120
-          echo '########## VoxelShape.collide'
-          javap -p -c -classpath "$MC" net.minecraft.world.phys.shapes.VoxelShape 2>&1 \
-            | awk '/public double collide\(net.minecraft.core.Direction\$Axis, net.minecraft.world.phys.AABB, double\)/,/^$/' | head -80
-          echo '########## VoxelShape.collideX'
-          javap -p -c -classpath "$MC" net.minecraft.world.phys.shapes.VoxelShape 2>&1 \
-            | awk '/protected double collideX\(/,/^$/' | head -200
-          echo '########## AABB.collide?'
-          javap -p -classpath "$MC" net.minecraft.world.phys.AABB 2>&1 | grep -i collide || true
+          show() { echo "########## $1.$2"; javap -p -c -classpath "$MC" "$1" 2>&1 \
+            | awk -v pat="$2" 'index($0,pat){f=1} f{print} f&&/^$/{exit}' | head -160; }
+          echo '########## DiscreteVoxelShape fields'
+          javap -p -classpath "$MC" net.minecraft.world.phys.shapes.DiscreteVoxelShape
+          show net.minecraft.world.phys.shapes.DiscreteVoxelShape 'isFullWide('
+          show net.minecraft.world.phys.shapes.DiscreteVoxelShape 'isFull(' 
+          show net.minecraft.world.phys.shapes.DiscreteVoxelShape 'getSize('
+          show net.minecraft.world.phys.shapes.VoxelShape 'protected int findIndex('
+          show net.minecraft.world.phys.shapes.CubeVoxelShape 'protected int findIndex('
+          show net.minecraft.world.phys.shapes.CubeVoxelShape 'getCoords('
+          show net.minecraft.world.phys.shapes.VoxelShape 'public double min(net.minecraft.core.Direction$Axis)'
+          show net.minecraft.world.phys.shapes.VoxelShape 'protected double get('
+          show net.minecraft.world.phys.shapes.DiscreteVoxelShape 'isFullWide(net.minecraft.core.AxisCycle'
+          echo '########## AxisCycle'
+          javap -p -c -classpath "$MC" net.minecraft.core.AxisCycle | head -160
