@@ -642,8 +642,15 @@ jobs:
           if drift_q > 5.0:
               print('the two runs asked the fluid question a different number of times: '
                     'the comparison is void'); sys.exit(1)
-          if tb['ticking'] != to['ticking']:
-              print('different number of ticking sections: the two runs did different work')
+          # Ticking sections are a property of the generated world, not of the code, so
+          # the two runs cannot match exactly -- terrain generation order differs by a
+          # chunk here and there. Demand the same work within a tolerance instead of
+          # bit equality, which is not a property of this measurement.
+          drift_s = abs(tb['ticking'] - to['ticking']) * 100.0 / max(tb['ticking'], 1)
+          print('ticking section drift: %.2f%% (%d vs %d)'
+                % (drift_s, tb['ticking'], to['ticking']))
+          if drift_s > 2.0:
+              print('the two runs ticked a different amount of terrain: A/B is void')
               sys.exit(1)
           delta = tb['share'] - to['share']
           print('tickchunk share delta: %.2f percentage points' % delta)
