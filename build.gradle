@@ -55,6 +55,7 @@ neoForge {
             // stands for.
             systemProperty 'gclab.tickcensus', findProperty('gclabTickCensus') ?: 'false'
             systemProperty 'gclab.optimize', findProperty('gclabOptimize') ?: 'false'
+            systemProperty 'gclab.bitstorage', findProperty('gclabBitStorage') ?: ''
             // Behavioural fingerprint: per-entity block and onGround, printed at
             // shutdown so two runs can be compared for exact parity. Off by
             // default because it is O(entities) strings.
