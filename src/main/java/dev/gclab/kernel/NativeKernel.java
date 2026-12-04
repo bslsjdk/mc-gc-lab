@@ -165,11 +165,53 @@ public final class NativeKernel {
         String bundled = bundledResource();
         if (bundled == null) {
             throw new UnsatisfiedLinkError("no gclab_kernel on java.library.path and no bundled copy for "
-                    + osName() + "-" + archName());
+                    + osName() + "-" + archName() + " (" + manifestEntry() + ")");
+        }
+        if (isAndroid()) {
+            // Android 10+ refuses dlopen from a writable directory (W^X), and
+            // java.io.tmpdir there is app-private cache -- exactly that case. The
+            // jar copy therefore cannot be used on Android at all; the library has
+            // to arrive through java.library.path (an APK's lib/ dir). Failing here
+            // with the real reason beats an unexplained dlopen error later.
+            throw new UnsatisfiedLinkError("Android refuses dlopen from a writable dir; "
+                    + "put libgclab_kernel.so where java.library.path can see it instead of " + bundled);
         }
         java.io.File out = extract(bundled);
-        System.load(out.getAbsolutePath());
+        out.setExecutable(true, false);
+        try {
+            System.load(out.getAbsolutePath());
+        } catch (UnsatisfiedLinkError e) {
+            throw new UnsatisfiedLinkError(e.getMessage() + " [extracted to " + out.getAbsolutePath() + "]");
+        }
         source = "jar:" + bundled;
+    }
+
+    private static boolean isAndroid() {
+        String vendor = System.getProperty("java.vendor", "").toLowerCase(java.util.Locale.ROOT);
+        String vm = System.getProperty("java.vm.name", "").toLowerCase(java.util.Locale.ROOT);
+        return vendor.contains("android") || vm.contains("dalvik")
+                || new java.io.File("/system/build.prop").exists();
+    }
+
+    /**
+     * What {@code build-native.sh} recorded for each platform, read back at runtime.
+     *
+     * <p>Without this, a missing platform can only be reported as "no bundled copy",
+     * which does not say whether the jar was built without kernels, or that target
+     * failed to compile. The manifest distinguishes the two.
+     */
+    private static String manifestEntry() {
+        try (java.io.InputStream in = NativeKernel.class.getResourceAsStream("/native/manifest.txt")) {
+            if (in == null) return "no native/manifest.txt in jar";
+            String text = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String key = osName() + "-" + archName();
+            for (String line : text.split("\n")) {
+                if (line.startsWith(key + " ")) return "manifest: " + line.trim();
+            }
+            return "platform " + key + " not listed in native/manifest.txt";
+        } catch (Exception e) {
+            return "manifest unreadable: " + e;
+        }
     }
 
     private static String osName() {
@@ -194,7 +236,10 @@ public final class NativeKernel {
     }
 
     private static java.io.File extract(String resource) throws java.io.IOException {
-        java.io.File dir = new java.io.File(System.getProperty("java.io.tmpdir"), "gclab-native");
+        // Per-resource subdirectory: two gclab versions on one machine must not
+        // overwrite each other's extracted library while one of them is loaded.
+        java.io.File dir = new java.io.File(System.getProperty("java.io.tmpdir"),
+                "gclab-native/" + Integer.toHexString(resource.hashCode()));
         if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
             throw new java.io.IOException("cannot create " + dir);
         }
