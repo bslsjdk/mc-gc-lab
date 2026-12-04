@@ -486,7 +486,7 @@ jobs:
           timeout 1700 gradle --no-daemon runPackagedServer \
             -PgclabStopTicks=2400 -PgclabWarmupTicks=400 -PgclabAutotest=true \
             -PgclabMaxWall=1200 -PgclabProfile=true -PgclabRoam=true \
-            -PgclabCensus=true -PgclabCpu=true \
+            -PgclabCensus=true -PgclabCpu=true -PgclabTickCensus=true \
             -PgclabOptimize=false 2>&1 | tee roam-baseline.log
           grep -q '\[gclab\] roam: rings' roam-baseline.log
           grep -q '\[gclab\] roam: ring 16 forceloaded' roam-baseline.log
@@ -497,6 +497,10 @@ jobs:
           grep -qE '\[gclab\] collide census calls=[1-9][0-9]*' roam-baseline.log
           grep -q '\[gclab\] collide census shapes_per_call' roam-baseline.log
           grep -qE '\[gclab\] cpu profile samples=[1-9][0-9]*' roam-baseline.log
+          # A tick-chunk census that never attached reads as zero chunks, which would
+          # look like "random ticking is free". Fail instead of believing it.
+          grep -qE '\[gclab\] tickchunk census chunks=[1-9][0-9]*' roam-baseline.log
+          grep -qE '\[gclab\] tickchunk census .*fluid_queries=[1-9][0-9]*' roam-baseline.log
 
       - name: Optimized roam (optimizations on)
         run: |
