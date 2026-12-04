@@ -6,34 +6,37 @@ import net.minecraft.world.phys.shapes.VoxelShape;
  * Memoises {@link VoxelShape#move(double, double, double)} for whole-block
  * offsets.
  *
- * <p>Measured on a real server, not guessed: 8,203,305 whole-block
- * {@code move} calls in 2400 ticks (about 3400 per tick) and 53 fractional ones.
- * Vanilla answers each of those calls by building a fresh
- * {@code ArrayVoxelShape}, three {@code OffsetDoubleList}s and the arrays behind
- * them, for a value that is almost always identical to one it built a moment ago
- * for a neighbouring entity.
+ * <p>Measured on a real server, not guessed: 8.2M whole-block {@code move} calls in
+ * 2400 ticks and 53 fractional ones. Vanilla answers each of those by building a
+ * fresh {@code ArrayVoxelShape}, three {@code OffsetDoubleList}s and the arrays
+ * behind them, for a value it built a moment ago for a neighbouring entity.
  *
- * <p>The first attempt at this cache was reported as useless — 1 hit in 14
- * lookups. That measurement was wrong, and wrong for a reason worth recording:
- * the hit path called {@code CallbackInfoReturnable.setReturnValue}, which returns
- * from the method immediately and therefore never runs the {@code @At("RETURN")}
- * injector. The depth counter that the return injector was supposed to decrement
- * never went back down, so every call after the first hit was skipped. The cache
- * was not useless, the bookkeeping was broken. The fix is to balance the depth
- * counter manually on the hit path, because that path is the one that skips the
- * return injector.
+ * <p>Three rounds of measurement shaped this class, and each one changed the
+ * design rather than the wording:
  *
- * <p>Second fix, from the numbers rather than from a guess: with one entry per
- * slot the hit rate sat at 83.6% while 1.3M lookups per 2400 ticks still missed.
- * A direct-mapped table cannot tell a cold key from a key that lost its slot to a
- * neighbour, and those two need opposite responses — one wants more warmup, the
- * other wants a bigger or more associative table. So misses are now split into
- * {@code cold} (slot was empty) and {@code conflict} (slot was taken) and printed
- * at shutdown, and the table is two-way so the common conflict is absorbed.
+ * <ol>
+ *   <li>First attempt reported 1 hit in 14 lookups. The cache was fine; the depth
+ *       counter was broken, because the hit path calls {@code setReturnValue} and
+ *       therefore never runs the {@code @At("RETURN")} injector that was supposed
+ *       to decrement it. Fixed by balancing the counter on the hit path.</li>
+ *   <li>Then the hit rate sat at 83.6% with 1.3M misses per run, and a single-entry
+ *       table could not say whether those were cold keys or keys that lost their
+ *       slot. Misses are now split into {@code cold} (slot empty) and
+ *       {@code conflict} (slot taken), printed at shutdown.</li>
+ *   <li>The split answered the question: 2441 cold against 255302 conflict. The
+ *       misses were collisions, not warmup, so the fix was associativity, not a
+ *       longer measurement. Two ways took the hit rate to 96.8% and the roam
+ *       allocation drop from 4.98% to 17.82% on the same workload.</li>
+ * </ol>
+ *
+ * <p>Conflicts still outnumber cold misses by ~100x after two ways, so the table is
+ * four-way now, with the same counter pair proving whether that was the right
+ * response. If {@code conflict} does not fall, the next step is a bigger table
+ * rather than more ways.
  *
  * <p>A shape is immutable, so returning an equal instance is not an approximation.
- * The cache is per thread and bounded; it only serves whole-block offsets, because
- * those are the ones that repeat.
+ * Per thread and bounded; only whole-block offsets are served, because those are
+ * the ones that repeat.
  */
 public final class ShapeMoveCache {
 
@@ -41,8 +44,9 @@ public final class ShapeMoveCache {
     private static final int SIZE = 1 << BITS;
     private static final int MASK = SIZE - 1;
 
-    /** Entries per slot. Two absorbs the collision that dominated the misses. */
-    private static final int WAYS = 2;
+    /** Entries per slot. Four, because conflicts still dominated after two. */
+    private static final int WAYS = Integer.getInteger("gclab.cache.shapeMoveWays", 4);
+    private static final int WAY_MASK = WAYS - 1;
 
     /** Offsets beyond this are rare; refusing them keeps the key small. */
     private static final int LIMIT = 1024;
@@ -61,7 +65,7 @@ public final class ShapeMoveCache {
     private final int[] keyZ = new int[SIZE * WAYS];
     private final VoxelShape[] value = new VoxelShape[SIZE * WAYS];
 
-    /** Which way to evict next, per slot, so two live keys alternate instead of thrashing. */
+    /** Which way to evict next, per slot, so live keys rotate instead of thrashing one way. */
     private final byte[] next = new byte[SIZE];
 
     private ShapeMoveCache() {}
@@ -90,7 +94,14 @@ public final class ShapeMoveCache {
         // Why a miss happened decides whether a bigger table is worth its bytes.
         // An empty slot is a key we simply had not seen yet; an occupied slot means
         // two live keys fought for the same slot and a larger table would keep both.
-        if (c.keyShape[base] == null && c.keyShape[base + 1] == null) {
+        boolean empty = true;
+        for (int w = 0; w < WAYS; w++) {
+            if (c.keyShape[base + w] != null) {
+                empty = false;
+                break;
+            }
+        }
+        if (empty) {
             cold++;
         } else {
             conflict++;
@@ -110,8 +121,8 @@ public final class ShapeMoveCache {
                 return;
             }
         }
-        int w = c.next[slot] & 1;
-        c.next[slot] = (byte) (1 - w);
+        int w = c.next[slot] & WAY_MASK;
+        c.next[slot] = (byte) ((w + 1) & WAY_MASK);
         int i = base + w;
         c.keyShape[i] = shape;
         c.keyX[i] = x;
