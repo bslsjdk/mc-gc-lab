@@ -17,20 +17,25 @@ Two rigs, because one was not enough.
 
 ### Real generated terrain (what a player actually loads)
 
-Normal world, fixed seed, structures on, force-load rings 7→16 growing through the
+Normal world, fixed seed, structures on, force-load rings 6→16 growing through the
 measured window so chunk generation never stops. 2400 measured ticks each, baseline
-and optimized in the same job, `chunk_gen` drift 0.33% (same work):
+and optimized in the same job, `chunk_gen` drift 1.61% (same work):
 
 | metric | baseline | optimized | |
 | --- | --- | --- | --- |
-| allocation | 515,113 B/tick | 452,124 B/tick | **-12.23%** |
-| tick p99 | 4.23 ms | 3.10 ms | **-26.7%** |
-| tick p50 | 1.75 ms | 1.58 ms | -9.7% |
-| tick max | 7.86 ms | 9.95 ms | +27% |
+| allocation | 476,592 B/tick | 433,660 B/tick | **-9.01%** |
+| tick p50 | 1.22 ms | 1.51 ms | +23.8% |
+| tick p99 | 2.79 ms | 2.98 ms | +6.8% |
+| tick max | 9.28 ms | 9.33 ms | flat |
+| young GC | 8 | 6 | -2 |
+| GC total | 49.0 ms | 42.0 ms | -14% (small sample) |
 
-This is the first rig where **p99 improved**. On flat ground it always got slightly
-worse; generating terrain is the workload that actually hammers the coordinate and
-bounding-box paths these caches serve.
+Same jar also drops 21.24% on the superflat smoke run (`population drift 0.00%`).
+
+Earlier real-terrain run (`46657897206`) measured -12.23% and p99 -26.7%. The drop
+moves with how much of the window is chunk generation; p99 has gone both ways. The
+honest range on real terrain is **9–12% less allocation per tick**, and tail latency
+is not a promise.
 
 ### Superflat (clean A/B, five runs)
 
@@ -53,12 +58,13 @@ generation, which runs on worker threads and is not touched by these caches.
 Two caveats, also written down:
 
 - **p99 is not uniformly better.** It got slightly worse on all six superflat runs
-  (+2.4% to +14%) and clearly better on real terrain (-26.7%).
+  (+2.4% to +14%), better on one real-terrain run (-26.7%) and slightly worse on
+  the latest one (+6.8%). Not a result to rely on.
 - **GC pause numbers are not yet a result.** Across runs the total pause has gone
   down 78%, stayed flat, and gone up. 3–7 young collections inside 2400 ticks is too
   small a sample. Do not buy this mod for a pause number.
 
-### What the five optimizations are
+### What the six optimizations are
 
 Two of them go one level below the call site, because the profile said the biggest
 source was a data structure rebuilt on every read:
@@ -70,6 +76,7 @@ source was a data structure rebuilt on every read:
 | `voxelshape-move-cache` | whole-block `VoxelShape.move` | 82.2% hit rate |
 | `shape-create-cache` | `Shapes.create(AABB)` | 80.2% hit rate |
 | `aabb-inflate-cache` | `AABB#inflate(double)` | 79.4% hit rate |
+| `fluid-ticking-cache` | `FluidState#isRandomlyTicking` -> `Fluid#isRandomlyTicking`, **14.6% of CPU samples** | 99.9% hit rate; vanilla body calls 5,643,494 -> 19 |
 
 All are pure-function memos of values vanilla itself produced, keyed bit-exactly,
 per thread, bounded. Total table footprint is printed at shutdown and is **535 KB per
@@ -103,7 +110,7 @@ own small table and never share state.
 
 ## Compatibility notes
 
-The three optimizations are **pure-function memos**, not behaviour changes:
+The optimizations are **pure-function memos**, not behaviour changes:
 
 - each one keys on the exact input bits (six doubles of a box, or a shape identity
   plus integer offset) and returns the value vanilla itself produced for that input
@@ -111,6 +118,9 @@ The three optimizations are **pure-function memos**, not behaviour changes:
   the same value, not shared mutable state
 - every cache is per thread and bounded; there is no cross-thread sharing and no
   unbounded growth
+- `fluid-ticking-cache` stores one byte on each immutable `FluidState` with the answer
+  vanilla returned; it only ever touches fluids in `net.minecraft.world.level.material`,
+  so a modded fluid whose answer can change at runtime keeps its own method
 
 Per-thread footprint, worst case:
 
