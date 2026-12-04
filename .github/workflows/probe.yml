@@ -31,17 +31,15 @@ jobs:
         run: |
           set -uo pipefail
           J="javap -p -c -classpath $MC"
-          echo '===A BlockStateBase.getCollisionShape'
-          $J 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' | sed -n '/getCollisionShape(/,/^$/p' | head -80
-          echo '===B BlockStateBase fields'
-          javap -p -classpath "$MC" 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' | head -60
-          echo '===C StepBasedCollector'
-          javap -p -classpath "$MC" 'net.minecraft.world.level.block.entity.InsideBlockEffectApplier$StepBasedCollector'
-          echo '===D flushStep'
-          $J 'net.minecraft.world.level.block.entity.InsideBlockEffectApplier$StepBasedCollector' | sed -n '/flushStep/,/^$/p' | head -80
-          echo '===E apply'
-          $J 'net.minecraft.world.level.block.entity.InsideBlockEffectApplier$StepBasedCollector' | sed -n '/public void apply/,/^$/p' | head -60
-          echo '===F Entity.getOnPos'
-          $J net.minecraft.world.entity.Entity | sed -n '/getOnPos(/,/^$/p' | head -40
-          echo '===G BlockPos.atY'
-          $J net.minecraft.core.BlockPos | sed -n '/atY/,/^$/p' | head -20
+          echo '===A hasLargeCollisionShape'
+          $J 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' | sed -n '/hasLargeCollisionShape/,/^$/p' | head -60
+          echo '===B isRandomlyTickingFluids'
+          $J 'net.minecraft.world.level.chunk.LevelChunkSection' | sed -n '/isRandomlyTickingFluids/,/^$/p' | head -40
+          echo '===C isRandomlyTicking'
+          $J 'net.minecraft.world.level.chunk.LevelChunkSection' | sed -n '/public boolean isRandomlyTicking()/,/^$/p' | head -30
+          echo '===D BlockCollisions.computeNext'
+          $J 'net.minecraft.world.level.BlockCollisions' | sed -n '/computeNext/,/^$/p' | head -120
+          echo '===E InsideBlockEffectApplier classes'
+          unzip -l "$MC" | grep -o 'net/minecraft/world/level/block/entity/InsideBlockEffect[A-Za-z$]*\.class'
+          echo '===F hasLargeCollisionShape callers'
+          $J 'net.minecraft.world.level.BlockCollisions' | grep -n 'hasLargeCollisionShape' | head
