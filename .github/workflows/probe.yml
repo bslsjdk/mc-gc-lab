@@ -26,33 +26,29 @@ jobs:
           MC=""
           while IFS= read -r j; do
             if unzip -l "$j" 2>/dev/null | grep -q 'net/minecraft/world/level/CollisionGetter.class'; then
-              echo "MC JAR: $j"
-              MC="$j"
-              break
+              MC="$j"; break
             fi
           done < <(find "$HOME/.gradle" "$PWD" -name '*.jar' -size +10M 2>/dev/null)
           test -n "$MC" || { echo 'no mapped minecraft jar found'; exit 1; }
           echo "MC=$MC" >> "$GITHUB_ENV"
 
-      - name: Dump collision signatures
+      - name: Bytecode of the collision path
         run: |
           set -euo pipefail
-          dump() {
-            echo "===== $1"
-            javap -p -classpath "$MC" "$1" 2>&1 | sed 's/^/  /'
-          }
-          dump net.minecraft.world.level.CollisionGetter | grep -iE 'collide|=====' || true
-          echo '===== Entity: collide/move'
-          javap -p -classpath "$MC" net.minecraft.world.entity.Entity 2>&1 | grep -iE 'collide|void move|Vec3 move|getBoundingBox|makeBoundingBox' || true
-          echo '===== VoxelShape'
-          javap -p -classpath "$MC" net.minecraft.world.phys.shapes.VoxelShape 2>&1 | sed 's/^/  /'
-          echo '===== AABB'
-          javap -p -classpath "$MC" net.minecraft.world.phys.AABB 2>&1 | sed 's/^/  /'
-          echo '===== Shapes'
-          javap -p -classpath "$MC" net.minecraft.world.phys.shapes.Shapes 2>&1 | sed 's/^/  /'
-          echo '===== CubeVoxelShape'
-          javap -p -classpath "$MC" net.minecraft.world.phys.shapes.CubeVoxelShape 2>&1 | sed 's/^/  /'
-          echo '===== ArrayVoxelShape'
-          javap -p -classpath "$MC" net.minecraft.world.phys.shapes.ArrayVoxelShape 2>&1 | sed 's/^/  /'
-          echo '===== BlockCollisions'
-          javap -p -classpath "$MC" net.minecraft.world.level.BlockCollisions 2>&1 | sed 's/^/  /'
+          echo '########## Entity.collideWithShapes'
+          javap -p -c -classpath "$MC" net.minecraft.world.entity.Entity 2>&1 \
+            | awk '/private static net.minecraft.world.phys.Vec3 collideWithShapes/,/^$/' | head -120
+          echo '########## Entity.collide(Vec3)'
+          javap -p -c -classpath "$MC" net.minecraft.world.entity.Entity 2>&1 \
+            | awk '/private net.minecraft.world.phys.Vec3 collide\(net.minecraft.world.phys.Vec3\)/,/^$/' | head -160
+          echo '########## Shapes.collide'
+          javap -p -c -classpath "$MC" net.minecraft.world.phys.shapes.Shapes 2>&1 \
+            | awk '/public static double collide\(/,/^$/' | head -120
+          echo '########## VoxelShape.collide'
+          javap -p -c -classpath "$MC" net.minecraft.world.phys.shapes.VoxelShape 2>&1 \
+            | awk '/public double collide\(net.minecraft.core.Direction\$Axis, net.minecraft.world.phys.AABB, double\)/,/^$/' | head -80
+          echo '########## VoxelShape.collideX'
+          javap -p -c -classpath "$MC" net.minecraft.world.phys.shapes.VoxelShape 2>&1 \
+            | awk '/protected double collideX\(/,/^$/' | head -200
+          echo '########## AABB.collide?'
+          javap -p -classpath "$MC" net.minecraft.world.phys.AABB 2>&1 | grep -i collide || true
