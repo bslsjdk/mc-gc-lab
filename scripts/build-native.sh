@@ -97,9 +97,19 @@ write_jni_md() {
             cat > "$dir/jni_md.h" <<'HDR'
 #ifndef _JAVASOFT_JNI_MD_H_
 #define _JAVASOFT_JNI_MD_H_
+/* Guarded on purpose: jni.h defines JNICALL too, and on Win64 __stdcall is a
+ * no-op, so whoever wins the race does not change codegen. Unguarded, the
+ * compiler emits a macro-redefined warning on every Windows build and the
+ * warning is what hides the next real one. */
+#ifndef JNIEXPORT
 #define JNIEXPORT __declspec(dllexport)
+#endif
+#ifndef JNIIMPORT
 #define JNIIMPORT __declspec(dllimport)
+#endif
+#ifndef JNICALL
 #define JNICALL __stdcall
+#endif
 typedef long jint;
 typedef __int64 jlong;
 typedef signed char jbyte;
@@ -110,9 +120,15 @@ HDR
             cat > "$dir/jni_md.h" <<'HDR'
 #ifndef _JAVASOFT_JNI_MD_H_
 #define _JAVASOFT_JNI_MD_H_
+#ifndef JNIEXPORT
 #define JNIEXPORT __attribute__((visibility("default")))
+#endif
+#ifndef JNIIMPORT
 #define JNIIMPORT
+#endif
+#ifndef JNICALL
 #define JNICALL
+#endif
 typedef int jint;
 #ifdef _LP64
 typedef long jlong;
