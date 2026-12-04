@@ -30,28 +30,11 @@ jobs:
       - name: Dump
         run: |
           set -euo pipefail
-          echo '########## BlockStateBase fields'
-          javap -p -classpath "$MC" 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' | head -80
-          echo '########## BlockStateBase getFluidState/getCollisionShape/getShape'
-          javap -p -c -classpath "$MC" 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' \
-            | awk '/getFluidState\(\)|getCollisionShape\(|VoxelShape getShape\(/{f=1} f{print} f&&/^$/{exit}' | head -120
-          echo '########## BlockStateBase initCache/populateNeighbours'
-          javap -p -c -classpath "$MC" 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' \
-            | awk '/initCache|populateNeighbours|setFluidState/{f=1} f{print} f&&/^$/{exit}' | head -120
-          echo '########## BlockBehaviour getCollisionShape'
-          javap -p -c -classpath "$MC" net.minecraft.world.level.block.state.BlockBehaviour \
-            | awk '/getCollisionShape\(/{f=1} f{print} f&&/^$/{exit}' | head -80
-          echo '########## LevelChunkSection ticking getters'
-          javap -p -c -classpath "$MC" net.minecraft.world.level.chunk.LevelChunkSection \
-            | awk '/isRandomlyTicking|hasOnlyAir|maybeHas/{f=1} f{print} f&&/^$/{exit}' | head -80
-          echo '########## Fluid isRandomlyTicking'
-          javap -p -c -classpath "$MC" net.minecraft.world.level.material.Fluid \
-            | awk '/isRandomlyTicking/{f=1} f{print} f&&/^$/{exit}' | head -30
-          javap -p -c -classpath "$MC" net.minecraft.world.level.material.WaterFluid \
-            | awk '/isRandomlyTicking/{f=1} f{print} f&&/^$/{exit}' | head -20
-          echo '########## FluidState fields+getType'
-          javap -p -classpath "$MC" net.minecraft.world.level.material.FluidState | head -40
-          javap -p -c -classpath "$MC" net.minecraft.world.level.material.FluidState \
-            | awk '/getType\(\)|getOwnFluid\(\)/{f=1} f{print} f&&/^$/{exit}' | head -40
-          echo '########## BlockBehaviour field list (for @Unique placement sanity)'
-          javap -p -classpath "$MC" net.minecraft.world.level.block.state.BlockBehaviour | head -40
+          for c in net.minecraft.world.level.BlockCollisions \
+                   net.minecraft.world.level.CollisionGetter \
+                   net.minecraft.world.level.block.state.BlockBehaviour\$BlockStateBase \
+                   net.minecraft.world.level.material.FluidState \
+                   net.minecraft.world.entity.InsideBlockEffectApplier ; do
+            echo "########## CLASS $c"
+            javap -p -c -classpath "$MC" "$c" 2>&1 | head -3000 || true
+          done
