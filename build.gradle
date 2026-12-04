@@ -99,7 +99,13 @@ if (project.hasProperty('gclabNativeDir')) {
     // jar root instead, where the loader never looks -- which is exactly how the
     // first run of this job produced a jar with no 'native/' entries at all.
     tasks.named('processResources') {
-        from(nativeRoot) { into 'native' }
+        // Only the libraries. The build script also leaves build.log and a .jni/
+        // header shim next to them, and shipping a build log inside a mod jar is
+        // just noise.
+        from(nativeRoot) {
+            include '**/*.so', '**/*.dll', '**/*.dylib'
+            into 'native'
+        }
         inputs.files(nativeFiles)
     }
 }
