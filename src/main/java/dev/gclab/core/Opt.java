@@ -27,7 +27,8 @@ public final class Opt {
         "shape-create-cache",
         "aabb-inflate-cache",
         "shape-coords-cache",
-        "aabb-expand-cache"
+        "aabb-expand-cache",
+        "fluid-ticking-cache"
     };
 
     private Opt() {}
