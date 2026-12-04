@@ -420,6 +420,67 @@ Two things worth saying plainly:
 The GC total is a wash again, which is consistent with everything above: at this
 sample size it is noise, and it is not being quoted as a result.
 
+## CPU, not just allocation: `fluid-ticking-cache`
+
+Everything above was found by counting allocations. This one came from a JFR CPU
+profile of the real server, and it is the first optimization here chosen by CPU
+share instead of bytes.
+
+| frame | self |
+| --- | --- |
+| `FluidState.isRandomlyTicking` | 14.64% |
+| `BlockBehaviour$BlockStateBase.getCollisionShape` | 8.87% |
+
+`FluidState.isRandomlyTicking` is the body of `ServerLevel.tickChunk`: for every
+section that is randomly ticking, vanilla pulls the block state's fluid state and asks
+whether that fluid ticks. On real terrain that is ~5.6 million calls per 2400 ticks.
+
+### Why it is safe to memo
+
+Mapped bytecode from the actual jar (`javap -p -c`, not guesswork):
+
+- `ServerLevel.tickChunk` -> `LevelChunkSection.isRandomlyTicking()` -> `BlockState.getFluidState()` -> `FluidState.isRandomlyTicking()`
+- `FluidState.isRandomlyTicking()` is literally `getType().isRandomlyTicking()`
+- `Fluid.isRandomlyTicking()` returns `false`; `LavaFluid` overrides to `true`; `WaterFluid` inherits `false`
+- `BlockStateBase.getFluidState()` is a field read, cached in `initCache()`
+
+So for vanilla fluids the answer is a fixed property of the fluid type, and a
+`FluidState` instance is shared per registered state. One `@Unique byte` per state
+(0 unknown, 1 false, 2 true) is a few dozen bytes for the whole game.
+
+Modded fluids are never cached: `FluidTickingCache.cacheable` only accepts classes in
+`net.minecraft.world.level.material.`, so a fluid whose answer changes at runtime keeps
+its own method. The hook also never decides the answer — the stored byte is whatever
+vanilla returned.
+
+### A/B, and why the counter had to be split
+
+Counting `isRandomlyTicking` calls proves nothing: the hook still runs on a hit. The
+census now counts `queries` at HEAD before any cancel, and `answered` at RETURN, which
+a memo hit skips. `answered` is therefore "how often vanilla's body actually ran".
+
+Run `47347564081`, roam job, 2400 ticks each:
+
+| | baseline | optimized |
+| --- | --- | --- |
+| allocation | 476,592 B/tick | 433,660 B/tick |
+| chunk_gen (control) | 104,504 B/tick | 106,191 B/tick |
+| fluid queries | 5,643,501 | 5,667,003 |
+| vanilla body ran | 5,643,494 | **19** |
+| returned true | 66,283 | 9 |
+| tickChunk share of tick | 27.62% | 24.87% |
+| cache hits | cold (0) | 459,062, 99.9% |
+
+Gates: query drift <= 5% (0.42%), ticking-section drift <= 2% (0.44%), optimized
+`answered` < half of baseline (19 vs 5.6M), share must not regress (it fell 2.75
+points). Same run: roam allocation -9.01%, superflat smoke -21.24%, population drift
+0.00%, parity 3,174 queries bit-identical.
+
+What this does **not** claim: tickChunk share falling 2.75 points is not a 2.75%
+faster server. The share is measured against total tick wall time, which also moves.
+The honest statement is that 5.6 million calls into a 14.6%-of-samples method now run
+a byte check, and the server did not get slower.
+
 ## Open leads
 
 Ranked by measured sample count on the real server, **after** both caches are on,
