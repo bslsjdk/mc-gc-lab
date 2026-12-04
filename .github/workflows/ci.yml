@@ -116,18 +116,64 @@ jobs:
           for t in linux-x86_64 linux-aarch64 windows-x86_64 macos-x86_64 macos-aarch64; do
             cp -r "build/native/$t" "build/native-res/$t"
           done
+          # The manifest is what the runtime uses to explain a missing platform.
+          # Copying only the platform dirs would make every jar say "no manifest".
+          cp "build/native/manifest.txt" "build/native-res/manifest.txt"
           gradle --no-daemon build -x test -PgclabNativeDir=build/native-res
 
+      # A directory entry alone satisfies a `grep "native/$t/"`, and an empty
+      # platform directory is exactly what a broken staging step produces. The
+      # assertion therefore matches the library file itself with a non-zero size.
       - name: Assert the jar carries all five platforms
         run: |
           set -euo pipefail
-          jar=$(find build/libs -maxdepth 1 -name 'gclab-*.jar' ! -name '*-sources.jar' -print -quit)
+          jar=$(ls -t build/libs/gclab-*.jar | grep -v sources | head -1)
           test -n "$jar"
-          unzip -l "$jar" | grep -E 'native/' | tee jar-native.txt
+          unzip -l "$jar" | awk 'NF>=4 {print $1, $4}' | tee jar-native.txt
           for t in linux-x86_64 linux-aarch64 windows-x86_64 macos-x86_64 macos-aarch64; do
-            grep -q "native/$t/" jar-native.txt || { echo "jar is missing $t"; exit 1; }
+            case $t in
+              windows-*) lib=gclab_kernel.dll ;;
+              macos-*)   lib=libgclab_kernel.dylib ;;
+              *)         lib=libgclab_kernel.so ;;
+            esac
+            grep -qE "^[1-9][0-9]* +native/$t/$lib$" jar-native.txt               || { echo "jar is missing native/$t/$lib"; exit 1; }
           done
+          grep -qE "^[1-9][0-9]* +native/manifest.txt$" jar-native.txt             || { echo "jar is missing native/manifest.txt"; exit 1; }
           echo "jar: $jar ($(wc -c < "$jar") bytes)"
+
+      # Packing the library into the jar and loading it from the jar are two
+      # different claims, and only the second one matters to a player. Until this
+      # step existed, every other job built without -PgclabNativeDir, ran the pure
+      # Java path, and said nothing -- so the bundled copy was never exercised at
+      # all. -Dgclab.native=require turns a failed extraction into a failure.
+      - name: Load the kernel out of the packaged jar
+        run: |
+          set -euo pipefail
+          jar=$(ls -t build/libs/gclab-*.jar | grep -v sources | head -1)
+          cat > LoadCheck.java <<'EOF'
+          public final class LoadCheck {
+              public static void main(String[] args) {
+                  Class<?> c;
+                  try {
+                      c = Class.forName("dev.gclab.kernel.NativeKernel");
+                  } catch (Throwable t) {
+                      System.out.println("[gclab] cannot see the kernel classes: " + t);
+                      System.exit(1);
+                      return;
+                  }
+                  try {
+                      System.out.println("[gclab] " + c.getMethod("describe").invoke(null));
+                  } catch (Throwable t) {
+                      System.out.println("[gclab] describe() failed: " + t);
+                      System.exit(1);
+                  }
+              }
+          }
+          EOF
+          java -Dgclab.native=require -cp "$jar" LoadCheck.java 2>&1 | tee load.log
+          grep -q 'from=jar:/native/' load.log || { echo "the jar copy was not the source"; exit 1; }
+          grep -q 'abi=6' load.log || { echo "wrong abi"; exit 1; }
+          grep -q 'native=loaded' load.log || { echo "kernel did not load"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         if: always()
