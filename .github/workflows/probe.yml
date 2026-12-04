@@ -30,14 +30,28 @@ jobs:
       - name: Dump
         run: |
           set -euo pipefail
-          echo '########## LevelChunkSection methods'
-          javap -p -classpath "$MC" net.minecraft.world.level.chunk.LevelChunkSection | head -60
-          echo '########## isRandomlyTicking* bodies'
-          javap -p -c -classpath "$MC" net.minecraft.world.level.chunk.LevelChunkSection \
-            | awk '/isRandomlyTicking|isRandomlyTickingBlocks|isRandomlyTickingFluids/{f=1} f{print} f&&/^$/{exit}' | head -40
-          echo '########## BlockState isRandomlyTicking'
-          javap -p -c -classpath "$MC" net.minecraft.world.level.block.state.BlockState \
-            | awk '/isRandomlyTicking/{f=1} f{print} f&&/^$/{exit}' | head -20
-          echo '########## BlockStateBase isRandomlyTicking'
-          javap -p -c -classpath "$MC" 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' \
-            | awk '/boolean isRandomlyTicking/{f=1} f{print} f&&/^$/{exit}' | head -20
+          J="javap -p -c -classpath $MC"
+          echo '===A initCache'
+          $J 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' | sed -n '/public void initCache/,/^$/p' | head -120
+          echo '===B hasDynamicShape'
+          javap -p -classpath "$MC" net.minecraft.world.level.block.Block | grep -i 'hasDynamicShape'
+          $J net.minecraft.world.level.block.Block | sed -n '/hasDynamicShape/,/^$/p' | head -20
+          $J net.minecraft.world.level.block.state.BlockBehaviour | sed -n '/hasDynamicShape/,/^$/p' | head -20
+          echo '===C Cache class'
+          javap -p -classpath "$MC" 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase$Cache'
+          echo '===D fluid ticking'
+          for c in net.minecraft.world.level.material.Fluid \
+                   net.minecraft.world.level.material.EmptyFluid \
+                   net.minecraft.world.level.material.WaterFluid \
+                   net.minecraft.world.level.material.LavaFluid \
+                   net.minecraft.world.level.material.FlowingFluid ; do
+            echo "--- $c"
+            $J "$c" | sed -n '/isRandomlyTicking/,/^$/p' | head -14
+          done
+          echo '===E fence/stair shape'
+          $J net.minecraft.world.level.block.FenceBlock | sed -n '/getShape\|getCollisionShape/,/^$/p' | head -60
+          $J net.minecraft.world.level.block.StairBlock | sed -n '/getShape\|getCollisionShape/,/^$/p' | head -40
+          echo '===F getCollisionShape default in BlockBehaviour'
+          $J net.minecraft.world.level.block.state.BlockBehaviour | sed -n '/getCollisionShape(/,/^$/p' | head -40
+          echo '===G CollisionGetter getBlockCollisions bodies'
+          $J net.minecraft.world.level.CollisionGetter | sed -n '/getBlockCollisions(/,/^$/p' | head -60
