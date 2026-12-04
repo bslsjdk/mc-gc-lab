@@ -30,11 +30,18 @@ jobs:
       - name: Dump
         run: |
           set -euo pipefail
-          for c in net.minecraft.world.level.BlockCollisions \
-                   net.minecraft.world.level.CollisionGetter \
-                   net.minecraft.world.level.block.state.BlockBehaviour\$BlockStateBase \
-                   net.minecraft.world.level.material.FluidState \
-                   net.minecraft.world.entity.InsideBlockEffectApplier ; do
-            echo "########## CLASS $c"
-            javap -p -c -classpath "$MC" "$c" 2>&1 | head -3000 || true
-          done
+          echo '########## FluidState header'
+          javap -p -classpath "$MC" net.minecraft.world.level.material.FluidState | head -25
+          echo '########## FluidState isRandomlyTicking'
+          javap -p -c -classpath "$MC" net.minecraft.world.level.material.FluidState \
+            | awk '/isRandomlyTicking\(/{f=1} f{print} f&&/^$/{exit}' | head -20
+          echo '########## Fluid header'
+          javap -p -classpath "$MC" net.minecraft.world.level.material.Fluid | head -25
+          echo '########## WaterFluid isRandomlyTicking'
+          javap -p -c -classpath "$MC" net.minecraft.world.level.material.WaterFluid \
+            | awk '/isRandomlyTicking\(/{f=1} f{print} f&&/^$/{exit}' | head -12
+          echo '########## LavaFluid isRandomlyTicking'
+          javap -p -c -classpath "$MC" net.minecraft.world.level.material.LavaFluid \
+            | awk '/isRandomlyTicking\(/{f=1} f{print} f&&/^$/{exit}' | head -12
+          echo '########## StateHolder fields'
+          javap -p -classpath "$MC" net.minecraft.world.level.block.state.StateHolder | head -25
