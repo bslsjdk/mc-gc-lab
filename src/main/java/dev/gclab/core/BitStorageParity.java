@@ -10,25 +10,25 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>Three modes, driven by {@code -Dgclab.bitstorage}:
  *
  * <ul>
- *   <li>{@code parity} — vanilla answers every call, and our arithmetic is computed
- *       and compared on every one. World state and the fingerprint cannot change,
- *       only the comparison runs. CI gates on this: {@code mismatches=0} and a call
- *       count large enough to mean something. A transcription error in bit
- *       arithmetic is silent and permanent otherwise.</li>
- *   <li>{@code fast} (default) — our answer is returned, except for indices with
- *       {@code (index & SAMPLE_MASK) == 0}, which still go through vanilla so the
- *       two can be compared. The sample rule is a pure function of the index, so
- *       both hooks agree without per-call state or a ThreadLocal on the hot path.
- *       Cheap enough to leave on in the shipped jar.</li>
- *   <li>{@code off} — the hook does nothing, not even a counter. Forced off whenever
+ *   <li>{@code parity} — vanilla answers every call, our arithmetic is computed and
+ *       compared on every one, and every call is counted. World state and the
+ *       fingerprint cannot change, only the comparison runs. CI gates on this:
+ *       {@code mismatches=0} and a call count large enough to mean something. A
+ *       transcription error in bit arithmetic is silent and permanent otherwise.</li>
+ *   <li>{@code fast} (default) — our answer is returned. Indices with
+ *       {@code (index & SAMPLE_MASK) == 0} still go through vanilla and are compared,
+ *       so drift cannot go unnoticed. Nothing is counted on the unsampled path: this
+ *       method is called several million times per measured window, and a shared
+ *       counter there would cost more than the check it replaces. The sample rule is
+ *       a pure function of the index, so both hooks agree without per-call state.</li>
+ *   <li>{@code off} — the hook returns immediately. Forced off whenever
  *       {@code gclab.optimize=false}, so the A/B baseline stays cold.</li>
  * </ul>
  *
- * <p>{@code calls} and {@code compared} are plain non-atomic counters: they sit on
- * the hottest read path in the server and exist only to prove the path was
- * exercised at all. Under contention they may undercount, which is fine.
- * {@code mismatches} is exact, and the first one is printed with the index and both
- * values.
+ * <p>{@code compared} and {@code mismatches} are exact enough for a gate: the
+ * compared count is written from one thread at a time per sample and only read at
+ * shutdown, and mismatches use an atomic because a mismatch is a correctness bug
+ * that must never be lost.
  */
 public final class BitStorageParity {
 
@@ -65,7 +65,7 @@ public final class BitStorageParity {
 
     public static boolean off() { return "off".equals(MODE) || "false".equals(MODE); }
 
-    /** Counts one call through the hook. */
+    /** Counts one call. Only called in parity mode, where the count is the point. */
     public static void called() {
         calls++;
     }
