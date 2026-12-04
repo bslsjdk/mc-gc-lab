@@ -30,18 +30,14 @@ jobs:
       - name: Dump
         run: |
           set -euo pipefail
-          echo '########## FluidState header'
-          javap -p -classpath "$MC" net.minecraft.world.level.material.FluidState | head -25
-          echo '########## FluidState isRandomlyTicking'
-          javap -p -c -classpath "$MC" net.minecraft.world.level.material.FluidState \
-            | awk '/isRandomlyTicking\(/{f=1} f{print} f&&/^$/{exit}' | head -20
-          echo '########## Fluid header'
-          javap -p -classpath "$MC" net.minecraft.world.level.material.Fluid | head -25
-          echo '########## WaterFluid isRandomlyTicking'
-          javap -p -c -classpath "$MC" net.minecraft.world.level.material.WaterFluid \
-            | awk '/isRandomlyTicking\(/{f=1} f{print} f&&/^$/{exit}' | head -12
-          echo '########## LavaFluid isRandomlyTicking'
-          javap -p -c -classpath "$MC" net.minecraft.world.level.material.LavaFluid \
-            | awk '/isRandomlyTicking\(/{f=1} f{print} f&&/^$/{exit}' | head -12
-          echo '########## StateHolder fields'
-          javap -p -classpath "$MC" net.minecraft.world.level.block.state.StateHolder | head -25
+          echo '########## LevelChunkSection methods'
+          javap -p -classpath "$MC" net.minecraft.world.level.chunk.LevelChunkSection | head -60
+          echo '########## isRandomlyTicking* bodies'
+          javap -p -c -classpath "$MC" net.minecraft.world.level.chunk.LevelChunkSection \
+            | awk '/isRandomlyTicking|isRandomlyTickingBlocks|isRandomlyTickingFluids/{f=1} f{print} f&&/^$/{exit}' | head -40
+          echo '########## BlockState isRandomlyTicking'
+          javap -p -c -classpath "$MC" net.minecraft.world.level.block.state.BlockState \
+            | awk '/isRandomlyTicking/{f=1} f{print} f&&/^$/{exit}' | head -20
+          echo '########## BlockStateBase isRandomlyTicking'
+          javap -p -c -classpath "$MC" 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' \
+            | awk '/boolean isRandomlyTicking/{f=1} f{print} f&&/^$/{exit}' | head -20
