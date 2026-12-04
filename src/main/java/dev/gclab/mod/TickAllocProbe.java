@@ -12,6 +12,7 @@ import dev.gclab.core.CpuProfile;
 import dev.gclab.core.ShapeCreateCache;
 import dev.gclab.core.ShapeMoveCache;
 import dev.gclab.core.WorldFingerprint;
+import dev.gclab.core.TickChunkCensus;
 import dev.gclab.core.TickTimes;
 import java.util.Locale;
 import net.minecraft.server.MinecraftServer;
@@ -157,6 +158,7 @@ public final class TickAllocProbe {
                 peakHeapBytes / (1024 * 1024), maxHeapBytes / (1024 * 1024),
                 maxHeapBytes == 0 ? 0.0 : peakHeapBytes * 100.0 / maxHeapBytes);
         CollideCensus.report();
+        TickChunkCensus.report();
         Counters.report();
         AllocProfile.stopAndReport();
         CpuProfile.stopAndReport();
