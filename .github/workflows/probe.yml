@@ -30,19 +30,32 @@ jobs:
       - name: Dump
         run: |
           set -euo pipefail
-          echo '########## BlockCollisions'
-          javap -p -classpath "$MC" net.minecraft.world.level.BlockCollisions
-          echo '########## BlockCollisions ctor+computeNext'
-          javap -p -c -classpath "$MC" net.minecraft.world.level.BlockCollisions | head -260
-          echo '########## CollisionGetter.getBlockCollisions'
-          javap -p -c -classpath "$MC" net.minecraft.world.level.CollisionGetter \
-            | awk '/getBlockCollisions\(/{f=1} f{print} f&&/^$/{exit}' | head -80
-          echo '########## Entity.findSupportingBlock'
-          javap -p -c -classpath "$MC" net.minecraft.world.entity.Entity \
-            | awk '/findSupportingBlock\(/{f=1} f{print} f&&/^$/{exit}' | head -140
-          echo '########## Entity.getOnPos'
-          javap -p -c -classpath "$MC" net.minecraft.world.entity.Entity \
-            | awk '/public net.minecraft.core.BlockPos getOnPos\(\)/{f=1} f{print} f&&/^$/{exit}' | head -60
-          echo '########## Entity.checkSupportingBlock'
-          javap -p -c -classpath "$MC" net.minecraft.world.entity.Entity \
-            | awk '/checkSupportingBlock\(/{f=1} f{print} f&&/^$/{exit}' | head -120
+          echo '########## ServerLevel.tickChunk'
+          javap -p -c -classpath "$MC" net.minecraft.server.level.ServerLevel \
+            | awk '/void tickChunk\(/{f=1} f{print} f&&/^$/{exit}' | head -320
+          echo '########## LevelChunkSection randomlyTicking'
+          javap -p -c -classpath "$MC" net.minecraft.world.level.chunk.LevelChunkSection \
+            | awk '/isRandomlyTicking/{f=1} f{print} f&&/^$/{exit}' | head -60
+          echo '########## FluidState'
+          javap -p -c -classpath "$MC" net.minecraft.world.level.material.FluidState \
+            | awk '/isRandomlyTicking/{f=1} f{print} f&&/^$/{exit}' | head -40
+          javap -p -c -classpath "$MC" net.minecraft.world.level.material.FluidState \
+            | awk '/void randomTick\(/{f=1} f{print} f&&/^$/{exit}' | head -60
+          echo '########## BlockBehaviour$BlockStateBase'
+          javap -p -c -classpath "$MC" 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' \
+            | awk '/getCollisionShape\(|getShape\(|isRandomlyTicking\(/{f=1} f{print} f&&/^$/{exit}' | head -160
+          echo '########## BlockBehaviour default getCollisionShape'
+          javap -p -c -classpath "$MC" net.minecraft.world.level.block.state.BlockBehaviour \
+            | awk '/getCollisionShape\(|getShape\(/{f=1} f{print} f&&/^$/{exit}' | head -160
+          echo '########## EntityCollisionContext.getCollisionShape'
+          javap -p -c -classpath "$MC" net.minecraft.world.phys.shapes.EntityCollisionContext \
+            | awk '/getCollisionShape\(/{f=1} f{print} f&&/^$/{exit}' | head -80
+          echo '########## AABB move/inflate/expand'
+          javap -p -c -classpath "$MC" net.minecraft.world.phys.AABB \
+            | awk '/public net.minecraft.world.phys.AABB (move|inflate|expandTowards|contract)\(/{f=1} f{print} f&&/^$/{exit}' | head -200
+          echo '########## tickChunk line table'
+          javap -p -l -classpath "$MC" net.minecraft.server.level.ServerLevel \
+            | awk '/void tickChunk\(/{f=1} f{print} f&&/^$/{exit}' | head -160
+          echo '########## getCollisionShape line table'
+          javap -p -l -classpath "$MC" 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' \
+            | awk '/getCollisionShape\(/{f=1} f{print} f&&/^$/{exit}' | head -60
