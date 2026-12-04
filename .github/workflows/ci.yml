@@ -503,6 +503,9 @@ jobs:
           grep -qE '\[gclab\] tickchunk census chunks=[1-9][0-9]*' roam-baseline.log
           grep -qE '\[gclab\] tickchunk census .*fluid_queries=[1-9][0-9]*' roam-baseline.log
           grep -q '\[gclab\] fluid ticking cache hits=0 ' roam-baseline.log
+          # Cold proof for the bit storage path: optimize=false must force it off,
+          # otherwise the A/B delta would include a change the baseline already had.
+          grep -q '\[gclab\] bitstorage mode=off calls=0' roam-baseline.log
 
       - name: Optimized roam (optimizations on)
         run: |
@@ -517,6 +520,8 @@ jobs:
           grep -q '\[gclab\] optimize flag=true' roam-optimized.log
           grep -qE '\[gclab\] fluid ticking cache hits=[1-9][0-9]*' roam-optimized.log
           grep -qE '\[gclab\] tickchunk census chunks=[1-9][0-9]*' roam-optimized.log
+          grep -qE '\[gclab\] bitstorage mode=fast calls=[1-9][0-9]*' roam-optimized.log
+          grep -q '\[gclab\] bitstorage mode=fast .*mismatches=0' roam-optimized.log
           grep -q '\[gclab\] stopping server:' roam-optimized.log
 
       - name: Compare roam allocation
@@ -737,7 +742,7 @@ jobs:
             -PgclabStopTicks=800 -PgclabWarmupTicks=200 -PgclabAutotest=true \
             -PgclabMaxWall=600 -PgclabProfile=false -PgclabGround=-60 \
             -PgclabTerrain=true -PgclabFingerprint=true \
-            -PgclabOptimize=true 2>&1 | tee parity-optimized.log
+            -PgclabOptimize=true -PgclabBitStorage=parity 2>&1 | tee parity-optimized.log
           grep -q '\[gclab\] fpcount ' parity-optimized.log
 
       - name: Compare fingerprints
@@ -782,6 +787,21 @@ jobs:
                   print(f"{name}: cache barely served, parity would be vacuous"); sys.exit(1)
           PY
 
+          python3 - <<'PY'
+          import re, sys
+          text = open('parity-optimized.log', encoding='utf8', errors='replace').read()
+          m = re.search(r'bitstorage mode=parity calls=(\d+) compared=(\d+) sample_mask=\d+ mismatches=(\d+)', text)
+          if not m:
+              print('no bitstorage report in parity mode: the hook never attached'); sys.exit(1)
+          calls, compared, mism = int(m.group(1)), int(m.group(2)), int(m.group(3))
+          print(f'bitstorage calls={calls} compared={compared} mismatches={mism}')
+          if calls < 100000:
+              print('too few reads to prove anything: the fast path was not exercised'); sys.exit(1)
+          if compared < calls // 2:
+              print('parity mode compared fewer calls than it saw'); sys.exit(1)
+          if mism != 0:
+              print('the transcribed bit arithmetic disagrees with vanilla'); sys.exit(1)
+          PY
           if diff -u fp-base.txt fp-opt.txt > fp.diff; then
             echo "PARITY OK: $(wc -l < fp-base.txt) collision queries identical in count, solidity and freedom"
           else
