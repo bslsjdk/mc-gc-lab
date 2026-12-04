@@ -41,6 +41,10 @@ neoForge {
             systemProperty 'gclab.iters', findProperty('gclabIters') ?: '400'
             systemProperty 'gclab.autotest', findProperty('gclabAutotest') ?: 'false'
             systemProperty 'gclab.profile', findProperty('gclabProfile') ?: 'false'
+            // Collision census: shape count and wall time per collide query. The native
+            // kernel's ceiling is a function of these two numbers, so they are measured
+            // in a real world instead of assumed.
+            systemProperty 'gclab.census', findProperty('gclabCensus') ?: 'false'
             systemProperty 'gclab.optimize', findProperty('gclabOptimize') ?: 'false'
             // Behavioural fingerprint: per-entity block and onGround, printed at
             // shutdown so two runs can be compared for exact parity. Off by
