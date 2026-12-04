@@ -40,7 +40,7 @@ import net.minecraft.world.phys.shapes.VoxelShape;
  */
 public final class ShapeMoveCache {
 
-    private static final int BITS = Integer.getInteger("gclab.cache.shapeMoveBits", 12);
+    private static final int BITS = Integer.getInteger("gclab.cache.shapeMoveBits", 11);
     private static final int SIZE = 1 << BITS;
     private static final int MASK = SIZE - 1;
 
