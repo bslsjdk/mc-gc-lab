@@ -7,6 +7,7 @@ import dev.gclab.core.Phases;
 import dev.gclab.core.AabbInflateCache;
 import dev.gclab.core.AabbExpandCache;
 import dev.gclab.core.CoordsCache;
+import dev.gclab.core.CollideCensus;
 import dev.gclab.core.ShapeCreateCache;
 import dev.gclab.core.ShapeMoveCache;
 import dev.gclab.core.WorldFingerprint;
@@ -154,6 +155,7 @@ public final class TickAllocProbe {
                 "[gclab] heap peak_used=%d MB max=%d MB (%.0f%% of max)%n",
                 peakHeapBytes / (1024 * 1024), maxHeapBytes / (1024 * 1024),
                 maxHeapBytes == 0 ? 0.0 : peakHeapBytes * 100.0 / maxHeapBytes);
+        CollideCensus.report();
         Counters.report();
         AllocProfile.stopAndReport();
         System.out.println("[gclab] stopped");
