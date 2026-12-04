@@ -8,21 +8,22 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * Counts {@code FluidState.isRandomlyTicking} queries and their true answers.
+ * Counts how many calls still reach vanilla's body, and what it answered.
  *
- * <p>This is the method the CPU sampler ranked first. Its body is
- * {@code getType().isRandomlyTicking()}, and only {@code LavaFluid} returns true, so a
- * world full of water answers false almost every time while still paying a virtual
- * dispatch per random-tick block. Whether that dispatch is worth caching depends on
- * the call count, which is exactly what this counts.
+ * <p>This hook is on {@code RETURN}, which a memo hit skips because
+ * {@code setReturnValue} returns from the method immediately. So the number it
+ * produces means "calls the cache could not serve" -- exactly the work the memo
+ * removed -- and in a run with the memo off it is the total call count.
  *
- * <p>Not cancellable, not memoised here: this run only measures.
+ * <p>The total call count is taken by {@code FluidTickingMixin} at {@code HEAD}
+ * instead, before it can cancel. Two counters from two hooks, both monotone and both
+ * allocation free.
  */
 @Mixin(FluidState.class)
 public abstract class FluidTickCensusMixin {
 
     @Inject(method = "isRandomlyTicking()Z", at = @At("RETURN"), require = 0)
-    private void gclab$fluidTicking(CallbackInfoReturnable<Boolean> cir) {
-        TickChunkCensus.fluidQuery(cir.getReturnValueZ());
+    private void gclab$fluidAnswered(CallbackInfoReturnable<Boolean> cir) {
+        TickChunkCensus.fluidAnswered(cir.getReturnValueZ());
     }
 }
