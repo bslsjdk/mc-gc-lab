@@ -33,10 +33,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * baseline stays cold).
  *
  * <p>The sampling decision is a pure function of the index, so the head and return
- * hooks agree without any per-call state: no ThreadLocal, no field, no allocation on
- * the hot path.
+ * hooks agree without per-call state: no ThreadLocal, no field, no allocation. In
+ * fast mode the unsampled path does no bookkeeping at all, because a shared counter
+ * on a method called millions of times would cost more than the check it replaces.
  *
- * <p>{@code require = 0} plus a CI gate on {@code calls}: if the mapped signature ever
+ * <p>{@code require = 0} plus a CI gate on the counters: if the mapped signature ever
  * changes the hook detaches and the gate fails on {@code calls=0} instead of quietly
  * reporting a win that no code produced.
  */
@@ -55,8 +56,11 @@ public abstract class SimpleBitStorageMixin {
     @Inject(method = "get(I)I", at = @At("HEAD"), cancellable = true, require = 0)
     private void gclab$getHead(int index, CallbackInfoReturnable<Integer> cir) {
         if (BitStorageParity.off()) return;
-        BitStorageParity.called();
-        if (BitStorageParity.sampled(index)) return; // vanilla answers, return hook compares
+        if (BitStorageParity.parity()) {
+            BitStorageParity.called();
+            return; // vanilla answers, the return hook compares
+        }
+        if (BitStorageParity.sampled(index)) return; // ditto, for one index in 64
         if (index >= 0 && index < size) {
             cir.setReturnValue(BitStorageFast.get(index, data, bits, mask, valuesPerLong,
                     divideMul, divideAdd, divideShift));
