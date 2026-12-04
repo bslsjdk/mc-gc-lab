@@ -9,6 +9,7 @@ import dev.gclab.core.AabbExpandCache;
 import dev.gclab.core.CoordsCache;
 import dev.gclab.core.CollideCensus;
 import dev.gclab.core.CpuProfile;
+import dev.gclab.core.FluidTickingCache;
 import dev.gclab.core.ShapeCreateCache;
 import dev.gclab.core.ShapeMoveCache;
 import dev.gclab.core.WorldFingerprint;
@@ -146,6 +147,7 @@ public final class TickAllocProbe {
         AabbInflateCache.report();
         CoordsCache.report();
         AabbExpandCache.report();
+        FluidTickingCache.report();
         long foot = ShapeMoveCache.footprintBytes() + ShapeCreateCache.footprintBytes()
                 + AabbInflateCache.footprintBytes() + CoordsCache.footprintBytes()
                 + AabbExpandCache.footprintBytes();
