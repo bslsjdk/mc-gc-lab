@@ -5,57 +5,76 @@ import net.minecraft.world.phys.AABB;
 /**
  * Memoises {@link AABB#expandTowards(double, double, double)}.
  *
- * <p>{@code AABB} is the #1 allocating class on the measured server (9.5–14.1% of
- * samples depending on run). {@code inflate} is already cached; {@code expandTowards}
- * is the next site in the same family and the same shape of problem: entity motion
- * asks for "this box, grown by this vector" every tick, and every call builds a new
- * immutable box for a value that repeats across entities standing in the same place.
+ * <p>Same family as {@link AabbInflateCache} and the same measured story: a pure
+ * function of an immutable box plus a vector, called hundreds of thousands of times
+ * per run with a small set of repeating arguments, allocating a fresh {@code AABB}
+ * for each. Vanilla's own implementation allocates nothing when the vector is zero,
+ * so this cache only ever sees the allocating case.
  *
- * <p>Pure function of the receiver's six coordinates plus the three deltas, so the
- * key is those nine doubles compared bit-for-bit and the value is whatever vanilla
- * returned for that key. {@code AABB} is immutable, so sharing an instance is
- * sharing a value.
+ * <p>Two ways per slot and the same {@code cold}/{@code conflict} split as the other
+ * two memos. The reason is not symmetry, it is the data: on {@code ShapeMoveCache}
+ * the split showed 2441 cold against 255302 conflict misses, which meant the misses
+ * were collisions rather than warmup and the fix was associativity. The same
+ * question is asked here instead of assumed — if {@code conflict} stays high after
+ * two ways, this table needs more ways; if {@code cold} dominates, it is already
+ * as good as it gets and more entries would only cost memory.
  *
- * <p>The all-zero delta is deliberately not cached: vanilla returns {@code this} in
- * that case and allocates nothing, so caching it would only add a lookup.
+ * <p>Entry count is unchanged at 2048 (bits 10 x 2 ways), so this experiment costs
+ * no extra heap on a small-heap device.
  */
 public final class AabbExpandCache {
 
-    private static final int BITS = Integer.getInteger("gclab.cache.aabbExpandBits", 11);
+    private static final int BITS = Integer.getInteger("gclab.cache.aabbExpandBits", 10);
     private static final int SIZE = 1 << BITS;
     private static final int MASK = SIZE - 1;
+
+    private static final int WAYS = Integer.getInteger("gclab.cache.aabbExpandWays", 2);
+    private static final int WAY_MASK = WAYS - 1;
 
     private static final ThreadLocal<AabbExpandCache> LOCAL =
             ThreadLocal.withInitial(AabbExpandCache::new);
 
     private static volatile long hits;
     private static volatile long misses;
+    private static volatile long cold;
+    private static volatile long conflict;
 
-    private final double[] key = new double[SIZE * 9];
-    private final boolean[] used = new boolean[SIZE];
-    private final AABB[] value = new AABB[SIZE];
+    private final double[] key = new double[SIZE * WAYS * 9];
+    private final AABB[] value = new AABB[SIZE * WAYS];
+    private final byte[] next = new byte[SIZE];
 
     private AabbExpandCache() {}
 
     public static AABB get(AABB box, double dx, double dy, double dz) {
         AabbExpandCache c = LOCAL.get();
-        int slot = c.slot(box, dx, dy, dz);
-        if (!c.used[slot]) {
-            misses++;
-            return null;
-        }
-        int b = slot * 9;
+        int base = c.slot(box, dx, dy, dz) * WAYS;
         double[] k = c.key;
-        if (k[b] == box.minX && k[b + 1] == box.minY && k[b + 2] == box.minZ
-                && k[b + 3] == box.maxX && k[b + 4] == box.maxY && k[b + 5] == box.maxZ
-                && k[b + 6] == dx && k[b + 7] == dy && k[b + 8] == dz) {
-            AABB hit = c.value[slot];
-            if (hit != null) {
-                hits++;
-                return hit;
+        for (int w = 0; w < WAYS; w++) {
+            int i = base + w;
+            int b = i * 9;
+            if (k[b] == box.minX && k[b + 1] == box.minY && k[b + 2] == box.minZ
+                    && k[b + 3] == box.maxX && k[b + 4] == box.maxY && k[b + 5] == box.maxZ
+                    && k[b + 6] == dx && k[b + 7] == dy && k[b + 8] == dz) {
+                AABB hit = c.value[i];
+                if (hit != null) {
+                    hits++;
+                    return hit;
+                }
             }
         }
         misses++;
+        boolean empty = true;
+        for (int w = 0; w < WAYS; w++) {
+            if (c.value[base + w] != null) {
+                empty = false;
+                break;
+            }
+        }
+        if (empty) {
+            cold++;
+        } else {
+            conflict++;
+        }
         return null;
     }
 
@@ -63,8 +82,22 @@ public final class AabbExpandCache {
         if (result == null) return;
         AabbExpandCache c = LOCAL.get();
         int slot = c.slot(box, dx, dy, dz);
-        int b = slot * 9;
+        int base = slot * WAYS;
         double[] k = c.key;
+        for (int w = 0; w < WAYS; w++) {
+            int i = base + w;
+            int b = i * 9;
+            if (k[b] == box.minX && k[b + 1] == box.minY && k[b + 2] == box.minZ
+                    && k[b + 3] == box.maxX && k[b + 4] == box.maxY && k[b + 5] == box.maxZ
+                    && k[b + 6] == dx && k[b + 7] == dy && k[b + 8] == dz) {
+                c.value[i] = result;
+                return;
+            }
+        }
+        int w = c.next[slot] & WAY_MASK;
+        c.next[slot] = (byte) ((w + 1) & WAY_MASK);
+        int i = base + w;
+        int b = i * 9;
         k[b] = box.minX;
         k[b + 1] = box.minY;
         k[b + 2] = box.minZ;
@@ -74,8 +107,7 @@ public final class AabbExpandCache {
         k[b + 6] = dx;
         k[b + 7] = dy;
         k[b + 8] = dz;
-        c.used[slot] = true;
-        c.value[slot] = result;
+        c.value[i] = result;
     }
 
     private int slot(AABB box, double dx, double dy, double dz) {
@@ -98,13 +130,19 @@ public final class AabbExpandCache {
 
     public static long misses() { return misses; }
 
+    public static long coldMisses() { return cold; }
+
+    public static long conflictMisses() { return conflict; }
+
     public static void report() {
         long h = hits;
         long m = misses;
         long total = h + m;
         long rate = total == 0 ? 0 : h * 1000 / total;
         System.out.println("[gclab] aabb expand cache hits=" + h + " misses=" + m
-                + " hitRate=" + (rate / 10) + "." + (rate % 10) + "%");
+                + " hitRate=" + (rate / 10) + "." + (rate % 10) + "%"
+                + " cold=" + cold + " conflict=" + conflict
+                + " ways=" + WAYS + " bits=" + BITS);
     }
 
     /**
@@ -115,6 +153,6 @@ public final class AabbExpandCache {
      * footprint on a small heap. Numbers here, not adjectives.
      */
     public static long footprintBytes() {
-        return (long) SIZE * 81;
+        return (long) SIZE * WAYS * 81 + SIZE;
     }
 }
