@@ -14,7 +14,10 @@
     "AabbInflateMixin",
     "AabbExpandMixin",
     "CubeVoxelShapeCoordsMixin",
-    "ShapesCollideCensusMixin"
+    "ShapesCollideCensusMixin",
+    "TickChunkCensusMixin",
+    "SectionTickCensusMixin",
+    "FluidTickCensusMixin"
   ],
   "injectors": {
     "defaultRequire": 1
