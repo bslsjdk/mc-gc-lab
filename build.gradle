@@ -79,35 +79,47 @@ sourceSets.main.resources.srcDir(generateModMetadata)
 // Native density kernel. The library directory is only added when CI (or a local
 // build) passes -PgclabNativeDir, so a plain `gradle build` on a machine without a
 // C toolchain still produces a working, pure-Java jar. When the directory is
-// given, every platform subdirectory it contains is packed into the jar under
+// given, every platform's library is packed into the jar under
 // /native/<os>-<arch>/, which is where NativeKernel looks for its copy.
+//
+// Two things here were wrong once and are worth not repeating:
+//
+//   1. `sourceSets.main.resources.srcDir(nativeRoot)` treats the directory as a
+//      resource ROOT, so the library landed at `linux-x86_64/lib...` in the jar --
+//      no `native/` prefix, and the loader never found it. The prefix has to be
+//      added explicitly.
+//   2. Building the file list inside a doFirst closure captures the build script
+//      object, which Gradle 9 rejects with the configuration cache on. Everything
+//      below is resolved at configuration time instead.
 if (project.hasProperty('gclabNativeDir')) {
     def nativeRoot = file(project.property('gclabNativeDir'))
     if (!nativeRoot.isDirectory()) {
         throw new GradleException("gclabNativeDir does not exist: " + nativeRoot)
     }
-    def nativeFiles = fileTree(nativeRoot).matching { include '**/*.so', '**/*.dll', '**/*.dylib' }
-    // Resolved at configuration time on purpose: calling fileTree inside a doFirst
-    // closure captures the build script object, which Gradle 9 rejects when the
-    // configuration cache is on (and it is on by default in CI).
-    if (nativeFiles.isEmpty()) {
+    // Whitelist, not blacklist: the build also leaves build.log and a .jni/ header
+    // shim next to each library, and shipping those in a mod jar is just noise.
+    def kernelFiles = fileTree(nativeRoot) {
+        include '**/*.so', '**/*.dll', '**/*.dylib'
+        include 'manifest.txt'
+    }
+    if (kernelFiles.isEmpty()) {
         throw new GradleException("gclabNativeDir has no kernel libraries: " + nativeRoot)
     }
-    logger.lifecycle("[gclab] bundling ${nativeFiles.files.size()} native kernel(s) from ${nativeRoot}")
-    // into 'native': NativeKernel looks for /native/<os>-<arch>/<lib> inside the jar.
-    // Adding the directory as a plain resource root would drop the libraries at the
-    // jar root instead, where the loader never looks -- which is exactly how the
-    // first run of this job produced a jar with no 'native/' entries at all.
-    tasks.named('processResources') {
-        // Only the libraries. The build script also leaves build.log and a .jni/
-        // header shim next to them, and shipping a build log inside a mod jar is
-        // just noise.
+
+    // Stage into build/gclab-native/native/..., then use that as a plain resource
+    // root. The prefix is added exactly once, here, and the same staged tree is what
+    // runPackagedServer sees -- so a dev run exercises the same layout the jar has.
+    def stageKernels = tasks.register('stageNativeKernels', Sync) {
         from(nativeRoot) {
             include '**/*.so', '**/*.dll', '**/*.dylib'
+            include 'manifest.txt'
             into 'native'
         }
-        inputs.files(nativeFiles)
+        into layout.buildDirectory.dir('gclab-native')
+        includeEmptyDirs = false
     }
+    sourceSets.main.resources.srcDir(stageKernels)
+    tasks.named('processResources') { dependsOn stageKernels }
 }
 
 tasks.withType(JavaCompile).configureEach {
