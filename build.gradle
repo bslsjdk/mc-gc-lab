@@ -41,6 +41,10 @@ neoForge {
             systemProperty 'gclab.iters', findProperty('gclabIters') ?: '400'
             systemProperty 'gclab.autotest', findProperty('gclabAutotest') ?: 'false'
             systemProperty 'gclab.profile', findProperty('gclabProfile') ?: 'false'
+            // CPU sampling. Same window as the allocation profile, so the two reports
+            // describe the same ticks and the hot method is the one that was also
+            // allocating.
+            systemProperty 'gclab.cpu', findProperty('gclabCpu') ?: 'false'
             // Collision census: shape count and wall time per collide query. The native
             // kernel's ceiling is a function of these two numbers, so they are measured
             // in a real world instead of assumed.
