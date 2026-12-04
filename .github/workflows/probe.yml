@@ -31,5 +31,18 @@ jobs:
         run: |
           set -uo pipefail
           J="javap -p -c -classpath $MC"
-          echo '===A tickChunk'
-          $J 'net.minecraft.server.level.ServerLevel' | sed -n '/public void tickChunk/,/^  [a-z]/p' | head -220
+          rm -rf /tmp/mc && mkdir -p /tmp/mc && unzip -qo "$MC" -d /tmp/mc
+          echo '===A callers of betweenClosedStream'
+          grep -rl 'betweenClosedStream' /tmp/mc --include=*.class | sed 's#/tmp/mc/##' | head -20
+          echo '===B callers of getBlockRandomPos'
+          grep -rl 'getBlockRandomPos' /tmp/mc --include=*.class | sed 's#/tmp/mc/##' | head -20
+          echo '===C InsideBlockEffectApplier classes'
+          ls /tmp/mc/net/minecraft/world/level/block/entity/ | grep -i insideblock
+          echo '===D PalettedContainer.get'
+          $J 'net.minecraft.world.level.chunk.PalettedContainer' | sed -n '/public T get(int, int, int)/,/^$/p' | head -60
+          echo '===E SimpleBitStorage.get'
+          $J 'net.minecraft.util.SimpleBitStorage' | sed -n '/public int get(int)/,/^$/p' | head -60
+          echo '===F SimpleBitStorage fields'
+          javap -p -classpath "$MC" 'net.minecraft.util.SimpleBitStorage' | head -20
+          echo '===G Entity.checkInsideBlocks'
+          $J 'net.minecraft.world.entity.Entity' | sed -n '/checkInsideBlocks()/,/^$/p' | head -60
