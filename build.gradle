@@ -94,8 +94,12 @@ if (project.hasProperty('gclabNativeDir')) {
         throw new GradleException("gclabNativeDir has no kernel libraries: " + nativeRoot)
     }
     logger.lifecycle("[gclab] bundling ${nativeFiles.files.size()} native kernel(s) from ${nativeRoot}")
-    sourceSets.main.resources.srcDir(nativeRoot)
+    // into 'native': NativeKernel looks for /native/<os>-<arch>/<lib> inside the jar.
+    // Adding the directory as a plain resource root would drop the libraries at the
+    // jar root instead, where the loader never looks -- which is exactly how the
+    // first run of this job produced a jar with no 'native/' entries at all.
     tasks.named('processResources') {
+        from(nativeRoot) { into 'native' }
         inputs.files(nativeFiles)
     }
 }
