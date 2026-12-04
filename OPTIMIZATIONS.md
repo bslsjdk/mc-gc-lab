@@ -459,7 +459,11 @@ Counting `isRandomlyTicking` calls proves nothing: the hook still runs on a hit.
 census now counts `queries` at HEAD before any cancel, and `answered` at RETURN, which
 a memo hit skips. `answered` is therefore "how often vanilla's body actually ran".
 
-Run `47347564081`, roam job, 2400 ticks each:
+Run `47347564081`, roam job, 2400 ticks each. The next run (`47350884089`) shipped the
+same code with docs only and measured 469,225 -> 445,862 B/tick (-4.98%), so treat the
+allocation delta on this rig as ~5-9% depending on how much of the window was chunk
+generation. The `answered` collapse reproduced exactly (5,661,460 -> 19), which is the
+part that is a fact rather than a measurement.
 
 | | baseline | optimized |
 | --- | --- | --- |
