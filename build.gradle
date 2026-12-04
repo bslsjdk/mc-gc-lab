@@ -49,6 +49,11 @@ neoForge {
             // kernel's ceiling is a function of these two numbers, so they are measured
             // in a real world instead of assumed.
             systemProperty 'gclab.census', findProperty('gclabCensus') ?: 'false'
+            // Random-tick census: how often the fluid ticking question is asked and how
+            // long the whole chunk pass takes. The CPU sampler ranked it first, and a
+            // sampler can only rank a frame; it cannot say how many calls that frame
+            // stands for.
+            systemProperty 'gclab.tickcensus', findProperty('gclabTickCensus') ?: 'false'
             systemProperty 'gclab.optimize', findProperty('gclabOptimize') ?: 'false'
             // Behavioural fingerprint: per-entity block and onGround, printed at
             // shutdown so two runs can be compared for exact parity. Off by
