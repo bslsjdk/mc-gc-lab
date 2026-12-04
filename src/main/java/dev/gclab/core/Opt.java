@@ -28,7 +28,8 @@ public final class Opt {
         "aabb-inflate-cache",
         "shape-coords-cache",
         "aabb-expand-cache",
-        "fluid-ticking-cache"
+        "fluid-ticking-cache",
+        "bitstorage-fast-get"
     };
 
     private Opt() {}
