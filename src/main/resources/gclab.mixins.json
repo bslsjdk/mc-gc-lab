@@ -13,7 +13,8 @@
     "VoxelShapeMoveMixin",
     "AabbInflateMixin",
     "AabbExpandMixin",
-    "CubeVoxelShapeCoordsMixin"
+    "CubeVoxelShapeCoordsMixin",
+    "ShapesCollideCensusMixin"
   ],
   "injectors": {
     "defaultRequire": 1
