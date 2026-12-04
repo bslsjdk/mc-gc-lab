@@ -511,10 +511,12 @@ jobs:
           timeout 1700 gradle --no-daemon runPackagedServer \
             -PgclabStopTicks=2400 -PgclabWarmupTicks=400 -PgclabAutotest=true \
             -PgclabMaxWall=1200 -PgclabProfile=true -PgclabRoam=true \
+            -PgclabTickCensus=true \
             -PgclabOptimize=true 2>&1 | tee roam-optimized.log
           grep -q '\[gclab\] roam: ring 16 forceloaded' roam-optimized.log
           grep -q '\[gclab\] optimize flag=true' roam-optimized.log
           grep -qE '\[gclab\] fluid ticking cache hits=[1-9][0-9]*' roam-optimized.log
+          grep -qE '\[gclab\] tickchunk census chunks=[1-9][0-9]*' roam-optimized.log
           grep -q '\[gclab\] stopping server:' roam-optimized.log
 
       - name: Compare roam allocation
@@ -603,6 +605,55 @@ jobs:
                 % (calls, avg_shapes, share))
           for k in (1.5, 2.0, 3.0):
               print('  ceiling at %.1fx: %.2f%% of tick' % (k, share * (1 - 1 / k)))
+          # The fluid ticking memo is a CPU optimisation, so the allocation A/B cannot
+          # prove it worked. The chunk random-tick pass is timed in both runs and the
+          # share of the tick it occupies is compared directly: same world, same tick
+          # count, same census, only the memo differs.
+          def tickchunk(path):
+              t = read(path)
+              m = re.search(r'tickchunk census chunks=(\d+) sections=(\d+) sections_ticking=(\d+) '
+                            r'fluid_queries=(\d+) fluid_answered=(\d+) fluid_ticking=(\d+) '
+                            r'time_ms=([\d.]+) tick_ms=([\d.]+) share=([\d.]+)%', t)
+              if not m:
+                  print(path + ': no tickchunk census'); sys.exit(1)
+              return dict(chunks=int(m.group(1)), sections=int(m.group(2)),
+                          ticking=int(m.group(3)), queries=int(m.group(4)),
+                          answered=int(m.group(5)), true=int(m.group(6)),
+                          ms=float(m.group(7)), tick=float(m.group(8)),
+                          share=float(m.group(9)))
+          tb = tickchunk('roam-baseline.log')
+          to = tickchunk('roam-optimized.log')
+          print('tickchunk baseline  chunks=%d sections=%d ticking=%d queries=%d answered=%d true=%d '
+                'ms=%.1f share=%.2f%%'
+                % (tb['chunks'], tb['sections'], tb['ticking'], tb['queries'], tb['answered'],
+                   tb['true'], tb['ms'], tb['share']))
+          print('tickchunk optimized chunks=%d sections=%d ticking=%d queries=%d answered=%d true=%d '
+                'ms=%.1f share=%.2f%%'
+                % (to['chunks'], to['sections'], to['ticking'], to['queries'], to['answered'],
+                   to['true'], to['ms'], to['share']))
+          # The memo must have removed calls, not merely changed a counter: the
+          # optimized run has to reach vanilla's body far less often while asking the
+          # same question the same number of times.
+          if to['answered'] >= tb['answered'] * 0.5:
+              print('the memo did not remove calls to the vanilla body: it served nothing')
+              sys.exit(1)
+          drift_q = abs(tb['queries'] - to['queries']) * 100.0 / max(tb['queries'], 1)
+          print('tickchunk query drift: %.2f%%' % drift_q)
+          if drift_q > 5.0:
+              print('the two runs asked the fluid question a different number of times: '
+                    'the comparison is void'); sys.exit(1)
+          if tb['ticking'] != to['ticking']:
+              print('different number of ticking sections: the two runs did different work')
+              sys.exit(1)
+          delta = tb['share'] - to['share']
+          print('tickchunk share delta: %.2f percentage points' % delta)
+          if to['share'] > tb['share'] * 1.05:
+              print('the chunk random-tick pass got slower: the memo is a regression')
+              sys.exit(1)
+          if delta < 1.0:
+              print('note: tickchunk share moved less than 1 point; the memo saved less '
+                    'than the census suggested')
+
           if share < 2.0:
               print('collision is under 2%% of the tick: a native kernel cannot pay for itself')
           elif avg_shapes < 8.0:
