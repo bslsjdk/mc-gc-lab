@@ -18,7 +18,8 @@
     "TickChunkCensusMixin",
     "SectionTickCensusMixin",
     "FluidTickCensusMixin",
-    "FluidTickingMixin"
+    "FluidTickingMixin",
+    "SimpleBitStorageMixin"
   ],
   "injectors": {
     "defaultRequire": 1
