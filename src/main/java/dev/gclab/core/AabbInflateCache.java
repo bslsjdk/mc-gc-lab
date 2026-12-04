@@ -19,47 +19,70 @@ import net.minecraft.world.phys.AABB;
  * vanilla mutates one — so handing the same instance to several callers is the same
  * value, not a shared mutable state.
  *
- * <p>Per thread and direct-mapped: {@code inflate} is called from chunk worker
- * threads as well as the server thread, and a small fixed table keeps both the
- * footprint and the probe cost flat.
+ * <p>The same treatment that took {@code ShapeMoveCache} from 83.6% to 99.7% is
+ * applied here: two ways per slot instead of one, and misses split into
+ * {@code cold} (slot empty) and {@code conflict} (slot taken). Entry count and
+ * footprint stay where they were — the bits dropped by one and the ways doubled —
+ * because the point is to learn whether the misses are collisions, not to buy
+ * memory. The counters are the experiment; if {@code conflict} does not fall, the
+ * answer is no and the extra way comes back out.
+ *
+ * <p>Per thread and bounded: {@code inflate} is called from chunk worker threads as
+ * well as the server thread.
  */
 public final class AabbInflateCache {
 
-    private static final int BITS = Integer.getInteger("gclab.cache.aabbInflateBits", 11);
+    private static final int BITS = Integer.getInteger("gclab.cache.aabbInflateBits", 10);
     private static final int SIZE = 1 << BITS;
     private static final int MASK = SIZE - 1;
+
+    private static final int WAYS = Integer.getInteger("gclab.cache.aabbInflateWays", 2);
+    private static final int WAY_MASK = WAYS - 1;
 
     private static final ThreadLocal<AabbInflateCache> LOCAL =
             ThreadLocal.withInitial(AabbInflateCache::new);
 
     private static volatile long hits;
     private static volatile long misses;
+    private static volatile long cold;
+    private static volatile long conflict;
 
-    private final double[] key = new double[SIZE * 7];
-    private final boolean[] used = new boolean[SIZE];
-    private final AABB[] value = new AABB[SIZE];
+    private final double[] key = new double[SIZE * WAYS * 7];
+    private final AABB[] value = new AABB[SIZE * WAYS];
+    private final byte[] next = new byte[SIZE];
 
     private AabbInflateCache() {}
 
     public static AABB get(AABB box, double amount) {
         AabbInflateCache c = LOCAL.get();
-        int slot = c.slot(box, amount);
-        if (!c.used[slot]) {
-            misses++;
-            return null;
-        }
-        int base = slot * 7;
+        int base = c.slot(box, amount) * WAYS;
         double[] k = c.key;
-        if (k[base] == box.minX && k[base + 1] == box.minY && k[base + 2] == box.minZ
-                && k[base + 3] == box.maxX && k[base + 4] == box.maxY && k[base + 5] == box.maxZ
-                && k[base + 6] == amount) {
-            AABB hit = c.value[slot];
-            if (hit != null) {
-                hits++;
-                return hit;
+        for (int w = 0; w < WAYS; w++) {
+            int i = base + w;
+            int kb = i * 7;
+            if (k[kb] == box.minX && k[kb + 1] == box.minY && k[kb + 2] == box.minZ
+                    && k[kb + 3] == box.maxX && k[kb + 4] == box.maxY && k[kb + 5] == box.maxZ
+                    && k[kb + 6] == amount) {
+                AABB hit = c.value[i];
+                if (hit != null) {
+                    hits++;
+                    return hit;
+                }
             }
         }
         misses++;
+        boolean empty = true;
+        for (int w = 0; w < WAYS; w++) {
+            if (c.value[base + w] != null) {
+                empty = false;
+                break;
+            }
+        }
+        if (empty) {
+            cold++;
+        } else {
+            conflict++;
+        }
         return null;
     }
 
@@ -67,17 +90,30 @@ public final class AabbInflateCache {
         if (result == null) return;
         AabbInflateCache c = LOCAL.get();
         int slot = c.slot(box, amount);
-        int base = slot * 7;
+        int base = slot * WAYS;
         double[] k = c.key;
-        k[base] = box.minX;
-        k[base + 1] = box.minY;
-        k[base + 2] = box.minZ;
-        k[base + 3] = box.maxX;
-        k[base + 4] = box.maxY;
-        k[base + 5] = box.maxZ;
-        k[base + 6] = amount;
-        c.used[slot] = true;
-        c.value[slot] = result;
+        for (int w = 0; w < WAYS; w++) {
+            int i = base + w;
+            int kb = i * 7;
+            if (k[kb] == box.minX && k[kb + 1] == box.minY && k[kb + 2] == box.minZ
+                    && k[kb + 3] == box.maxX && k[kb + 4] == box.maxY && k[kb + 5] == box.maxZ
+                    && k[kb + 6] == amount) {
+                c.value[i] = result;
+                return;
+            }
+        }
+        int w = c.next[slot] & WAY_MASK;
+        c.next[slot] = (byte) ((w + 1) & WAY_MASK);
+        int i = base + w;
+        int kb = i * 7;
+        k[kb] = box.minX;
+        k[kb + 1] = box.minY;
+        k[kb + 2] = box.minZ;
+        k[kb + 3] = box.maxX;
+        k[kb + 4] = box.maxY;
+        k[kb + 5] = box.maxZ;
+        k[kb + 6] = amount;
+        c.value[i] = result;
     }
 
     private int slot(AABB box, double amount) {
@@ -98,13 +134,19 @@ public final class AabbInflateCache {
 
     public static long misses() { return misses; }
 
+    public static long coldMisses() { return cold; }
+
+    public static long conflictMisses() { return conflict; }
+
     public static void report() {
         long h = hits;
         long m = misses;
         long total = h + m;
         long rate = total == 0 ? 0 : h * 1000 / total;
         System.out.println("[gclab] aabb inflate cache hits=" + h + " misses=" + m
-                + " hitRate=" + (rate / 10) + "." + (rate % 10) + "%");
+                + " hitRate=" + (rate / 10) + "." + (rate % 10) + "%"
+                + " cold=" + cold + " conflict=" + conflict
+                + " ways=" + WAYS + " bits=" + BITS);
     }
 
     /**
@@ -115,6 +157,6 @@ public final class AabbInflateCache {
      * footprint on a small heap. Numbers here, not adjectives.
      */
     public static long footprintBytes() {
-        return (long) SIZE * 65;
+        return (long) SIZE * WAYS * 65 + SIZE;
     }
 }
