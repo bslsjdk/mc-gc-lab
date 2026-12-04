@@ -23,34 +23,26 @@ jobs:
           set -euo pipefail
           MC=""
           while IFS= read -r j; do
-            if unzip -l "$j" 2>/dev/null | grep -q 'net/minecraft/world/level/chunk/LevelChunkSection.class'; then MC="$j"; break; fi
+            if unzip -l "$j" 2>/dev/null | grep -q 'net/minecraft/world/level/BlockCollisions.class'; then MC="$j"; break; fi
           done < <(find "$HOME/.gradle" "$PWD" -name '*.jar' -size +10M 2>/dev/null)
           test -n "$MC"
           echo "MC=$MC" >> "$GITHUB_ENV"
       - name: Dump
         run: |
           set -euo pipefail
-          echo '########## LevelChunkSection members'
-          javap -p -classpath "$MC" net.minecraft.world.level.chunk.LevelChunkSection
-          echo '########## isRandomlyTicking'
-          javap -p -c -classpath "$MC" net.minecraft.world.level.chunk.LevelChunkSection \
-            | awk '/public boolean isRandomlyTicking\(\)/{f=1} f{print} f&&/^$/{exit}'
-          echo '########## isRandomlyTickingFluids'
-          javap -p -c -classpath "$MC" net.minecraft.world.level.chunk.LevelChunkSection \
-            | awk '/public boolean isRandomlyTickingFluids\(\)/{f=1} f{print} f&&/^$/{exit}'
-          echo '########## PalettedContainer members'
-          javap -p -classpath "$MC" net.minecraft.world.level.chunk.PalettedContainer | head -40
-          echo '########## PalettedContainer.count'
-          javap -p -c -classpath "$MC" net.minecraft.world.level.chunk.PalettedContainer \
-            | awk '/public void count\(/{f=1} f{print} f&&/^$/{exit}'
-          echo '########## BlockStateBase.getCollisionShape'
-          javap -p -c -classpath "$MC" 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' \
-            | awk '/public net.minecraft.world.phys.shapes.VoxelShape getCollisionShape\(/{f=1} f{print} f&&/^$/{exit}'
-          echo '########## BlockBehaviour$BlockStateBase fields'
-          javap -p -classpath "$MC" 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' | head -30
-          echo '########## EntityCollisionContext.getCollisionShape'
-          javap -p -c -classpath "$MC" net.minecraft.world.phys.shapes.EntityCollisionContext \
-            | awk '/getCollisionShape\(/{f=1} f{print} f&&/^$/{exit}'
-          echo '########## CollisionGetter.getBlockCollisionsFromContext'
+          echo '########## BlockCollisions'
+          javap -p -classpath "$MC" net.minecraft.world.level.BlockCollisions
+          echo '########## BlockCollisions ctor+computeNext'
+          javap -p -c -classpath "$MC" net.minecraft.world.level.BlockCollisions | head -260
+          echo '########## CollisionGetter.getBlockCollisions'
           javap -p -c -classpath "$MC" net.minecraft.world.level.CollisionGetter \
-            | awk '/getBlockCollisionsFromContext/{f=1} f{print} f&&/^$/{exit}' | head -120
+            | awk '/getBlockCollisions\(/{f=1} f{print} f&&/^$/{exit}' | head -80
+          echo '########## Entity.findSupportingBlock'
+          javap -p -c -classpath "$MC" net.minecraft.world.entity.Entity \
+            | awk '/findSupportingBlock\(/{f=1} f{print} f&&/^$/{exit}' | head -140
+          echo '########## Entity.getOnPos'
+          javap -p -c -classpath "$MC" net.minecraft.world.entity.Entity \
+            | awk '/public net.minecraft.core.BlockPos getOnPos\(\)/{f=1} f{print} f&&/^$/{exit}' | head -60
+          echo '########## Entity.checkSupportingBlock'
+          javap -p -c -classpath "$MC" net.minecraft.world.entity.Entity \
+            | awk '/checkSupportingBlock\(/{f=1} f{print} f&&/^$/{exit}' | head -120
