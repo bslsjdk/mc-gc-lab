@@ -31,15 +31,5 @@ jobs:
         run: |
           set -uo pipefail
           J="javap -p -c -classpath $MC"
-          echo '===A hasLargeCollisionShape'
-          $J 'net.minecraft.world.level.block.state.BlockBehaviour$BlockStateBase' | sed -n '/hasLargeCollisionShape/,/^$/p' | head -60
-          echo '===B isRandomlyTickingFluids'
-          $J 'net.minecraft.world.level.chunk.LevelChunkSection' | sed -n '/isRandomlyTickingFluids/,/^$/p' | head -40
-          echo '===C isRandomlyTicking'
-          $J 'net.minecraft.world.level.chunk.LevelChunkSection' | sed -n '/public boolean isRandomlyTicking()/,/^$/p' | head -30
-          echo '===D BlockCollisions.computeNext'
-          $J 'net.minecraft.world.level.BlockCollisions' | sed -n '/computeNext/,/^$/p' | head -120
-          echo '===E InsideBlockEffectApplier classes'
-          unzip -l "$MC" | grep -o 'net/minecraft/world/level/block/entity/InsideBlockEffect[A-Za-z$]*\.class'
-          echo '===F hasLargeCollisionShape callers'
-          $J 'net.minecraft.world.level.BlockCollisions' | grep -n 'hasLargeCollisionShape' | head
+          echo '===A tickChunk'
+          $J 'net.minecraft.server.level.ServerLevel' | sed -n '/public void tickChunk/,/^  [a-z]/p' | head -220
