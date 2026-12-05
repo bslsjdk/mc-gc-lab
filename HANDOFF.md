@@ -60,20 +60,21 @@ CI：`.github/workflows/ci.yml`，五个 job：`build`、`native`、`server-smok
 | `shape-create-cache` | 已合入 | 80%+ 命中 |
 | `aabb-inflate-cache` | 已合入 | 79% 命中 |
 | `shape-coords-cache` | 已合入 | 99.4% 命中 |
-| `aabb-expand-cache` | 已合入，2-way | run `47408791059`：flat 93.1%，roam 55.9%，miss 99.4% 是 conflict |
+| `aabb-expand-cache` | 已合入，4-way x 512（同 2048 项） | flat 93%，roam 58%；4096 项版本买到 61.7% 但每线程 +162 KB，已否决 |
 | `fluid-ticking-cache` | 已合入 | 5,643,494 -> 19 次 vanilla body |
 | `bitstorage-fast-get` | 已合入 | run `47419052627`：55.8M 次对拍 0 偏差 |
 
-最终 A/B（run `47419052627`，2400 ticks 各一轮）：roam 470,317 -> 433,051 B/tick（-7.92%，
-chunk_gen drift 0.71%，p99 +22.9%，max +7.43%）；superflat smoke 870,574 -> 624,666 B/tick（-28.25%）。
+最终 A/B（run `47497659218`，2400 ticks 各一轮）：roam 480,322 -> 427,202 B/tick（-11.06%，
+chunk_gen drift 0.37%，p99 +11.4%，max -49.55%）；superflat smoke 870,574 -> 624,666 B/tick（-28.25%）。
 
 ### 下一步的排队候选（有数据支撑，不是猜测）
 
-1. `aabb-expand-cache` 4-way 或更大表：roam 下 250,626 次 miss 里 249,143 是 conflict，
-   和 `ShapeMoveCache` 升 4-way 前的特征一样。判据是 conflict 下降且 roam drop 提高。
-2. `InsideBlockEffectApplier$StepBasedCollector.flushStep`（5.6%）、`BlockPos.atY`（4.2%）、
+1. ~~`aabb-expand-cache` 4-way / 更大表~~ 已做完并收口：4-way 涨 2 点，4096 项只再涨 1.7 点且 miss 仍有 99.25% 是 conflict。这个 cache 到此为止。
+2. `PalettedContainer.reencodeContents` <- `pack`：roam 分配 census 第一名（16.6%，估 1.91 GB），属于区块序列化，
+   需要和 `PalettedContainer` 谈缓冲复用契约，比再做一个 shape memo 值钱得多。
+3. `InsideBlockEffectApplier$StepBasedCollector.flushStep`（5.6%）、`BlockPos.atY`（4.2%）、
    `CollisionGetter.findSupportingBlock`（4.1%）、`VoxelShape.move` 的 fractional 余数（3.8%）。
-3. native collision kernel 暂不接：roam census 只有 2.40 shapes/call、share_of_tick=3.04%，
+4. native collision kernel 暂不接：roam census 只有 2.40 shapes/call、share_of_tick=3.04%，
    JNI 边界会吃掉收益。
 
 ## 6. 现状
