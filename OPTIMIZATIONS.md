@@ -547,6 +547,30 @@ n=2400).
 
 ## Open leads
 
+### Allocation, not samples: what is left on real terrain
+
+The same run `47419052627` also printed the allocation call-path census for the
+optimized roam run. Top of the list, by estimated bytes:
+
+| site | samples | est. bytes |
+| --- | --- | --- |
+| `PalettedContainer.reencodeContents` <- `PalettedContainer.pack` | 16.6% | 1.91 GB |
+| `CompoundTag.write` <- `ListTag.write` | 10.3% | 19.5 MB |
+| `Level.getBlockRandomPos` <- `ServerLevel.tickChunk` | 5.2% | 110 MB |
+| `CollisionGetter.lambda$getBlockCollisionsFromContext$0` | 2.7% | 58.7 MB |
+| `InsideBlockEffectApplier$StepBasedCollector.flushStep` | 2.1% + 0.9% | 73 MB |
+| `Shapes.createIndexMerger` <- `Shapes.joinIsNotEmpty` | 2.0% | 44.4 MB |
+
+`reencodeContents` is the biggest single allocator and it is **chunk serialisation**, not
+collision: a palette re-pack while the chunk is being written. It is on worker threads
+during world save and it dwarfs everything the caches touch, so the honest next step on
+real terrain is the palette re-pack, not another shape memo. That is a different kind of
+work (it needs a buffer reuse contract with `PalettedContainer`), so it is written down
+here as the top candidate rather than pretended to be easy.
+
+### CPU samples
+
+
 Ranked by measured sample count on the real server, **after** both caches are on,
 for the next pass:
 
