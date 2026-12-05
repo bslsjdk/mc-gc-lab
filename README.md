@@ -32,7 +32,14 @@ and optimized in the same job, `chunk_gen` drift 1.12% (same work):
 
 Same jar also drops 21.24% on the superflat smoke run (`population drift 0.00%`).
 
-Same code, three real-terrain runs: **-12.23%, -9.01%, -4.98%**. The spread is
+Latest full-stack run `47419052627` (all seven, real server, 2400 ticks each):
+
+| rig | baseline | optimized | drop | p99 |
+| --- | --- | --- | --- | --- |
+| real terrain roam | 470,317 B/tick | 433,051 B/tick | **-7.92%** | +22.9% |
+| superflat smoke | 870,574 B/tick | 624,666 B/tick | **-28.25%** | +20.5% |
+
+Same code, five real-terrain runs: **-12.23%, -9.01%, -4.98%, -4.98%, -7.92%**. The spread is
 run-to-run variance (chunk generation share differs by a couple of points between
 runs), not three different builds. The honest floor is **~5% less allocation per tick
 on real terrain**, with -9% typical; tail latency has gone both ways and is not a
@@ -65,7 +72,7 @@ Two caveats, also written down:
   down 78%, stayed flat, and gone up. 3–7 young collections inside 2400 ticks is too
   small a sample. Do not buy this mod for a pause number.
 
-### What the six optimizations are
+### What the seven optimizations are
 
 Two of them go one level below the call site, because the profile said the biggest
 source was a data structure rebuilt on every read:
@@ -78,10 +85,13 @@ source was a data structure rebuilt on every read:
 | `shape-create-cache` | `Shapes.create(AABB)` | 80.2% hit rate |
 | `aabb-inflate-cache` | `AABB#inflate(double)` | 79.4% hit rate |
 | `fluid-ticking-cache` | `FluidState#isRandomlyTicking` -> `Fluid#isRandomlyTicking`, **14.6% of CPU samples** | 99.9% hit rate; vanilla body calls 5,643,494 -> 19 |
+| `bitstorage-fast-get` | `SimpleBitStorage#get` -> `Validate.inclusiveBetween` guard on every block read | 55.8M live calls compared to vanilla, 0 mismatches |
 
-All are pure-function memos of values vanilla itself produced, keyed bit-exactly,
-per thread, bounded. Total table footprint is printed at shutdown and is **535 KB per
-thread**, allocated lazily — a thread that never runs collision code never pays.
+Six of them are pure-function memos of values vanilla itself produced, keyed
+bit-exactly, per thread, bounded; the seventh is a transcribed read path that is
+compared against vanilla on live server calls. Total table footprint is printed at
+shutdown and is **587 KB per thread**, allocated lazily — a thread that never runs
+collision code never pays.
 
 Correctness: a separate CI job runs 3,174 deterministic collision queries on a
 non-cubic terrain (stairs, slabs, fences, walls, cauldron, hopper, water, scaffolding)
@@ -122,18 +132,26 @@ The optimizations are **pure-function memos**, not behaviour changes:
 - `fluid-ticking-cache` stores one byte on each immutable `FluidState` with the answer
   vanilla returned; it only ever touches fluids in `net.minecraft.world.level.material`,
   so a modded fluid whose answer can change at runtime keeps its own method
+- `bitstorage-fast-get` does not delete vanilla's range check, it moves it: in-range
+  indices take a transcription of `SimpleBitStorage#get`'s own arithmetic, out-of-range
+  indices fall through to the original method and throw exactly what vanilla threw. A
+  sample of every 64 live calls is run through both paths and compared; CI fails on one
+  difference. 55.8 million calls compared, 0 mismatches
 
 Per-thread footprint, worst case:
 
 | cache | slots | bytes/thread |
 | --- | --- | --- |
-| `ShapeMoveCache` | 8192 | ~190 KB |
-| `ShapeCreateCache` | 4096 | ~230 KB |
-| `AabbInflateCache` | 4096 | ~265 KB |
+| `ShapeMoveCache` | 2048 x 4 ways | ~162 KB |
+| `ShapeCreateCache` | 2048 | ~114 KB |
+| `AabbInflateCache` | 1024 x 2 ways | ~131 KB |
+| `AabbExpandCache` | 1024 x 2 ways | ~163 KB |
+| `CoordsCache` | 1024 | ~17 KB |
+| total (all five) | | **587 KB** |
 
 A dedicated server only ever pays this on its main tick thread plus any chunk worker
 that actually calls into collision code. On a client the same applies to the render
-and worker threads, so budget roughly 0.7 MB per thread that touches collisions —
+and worker threads, so budget roughly 0.6 MB per thread that touches collisions —
 adjustable down with `-Dgclab.cache.shapeMoveBits=12` etc. if a low-memory device
 needs it.
 
