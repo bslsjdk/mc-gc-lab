@@ -361,6 +361,23 @@ path that asks the same question 167 times for every time the answer changes.
 entity motion asks for the same box grown by the same vector every tick. Pure function
 of nine doubles, immutable result. Measured **80.8% hit rate on 1.8M lookups**.
 
+Then it was asked the same question the `move` cache answered: are the misses cold or
+collisions? Two ways per slot, entry count unchanged (1024 slots x 2), with `cold` and
+`conflict` counters. Run `47408791059`, five jobs green:
+
+| rig | hits / misses | hit rate | cold | conflict |
+| --- | --- | --- | --- | --- |
+| superflat smoke | 1,600,371 / 117,683 | 93.1% | 1,364 | 116,319 |
+| real terrain roam | 318,407 / 250,626 | 55.9% | 1,483 | 249,143 |
+
+On flat ground the second way is almost free. On real terrain the miss is **99.4%
+conflict** (249,143 of 250,626): the table is too small for the working set, not cold.
+That is the same signature `ShapeMoveCache` had before it went 4-way, so a 4-way or a
+larger table is a measured candidate rather than a guess. It ships as 2-way for now
+because the full stack still measures -7.92% roam allocation with it in (run
+`47419052627`), and the next experiment has to show `conflict` falling before it
+replaces this one.
+
 The zero-delta case is deliberately not cached: vanilla returns the receiver itself
 there and allocates nothing, so caching it would only add a lookup.
 
@@ -372,11 +389,11 @@ problem: 18 threads × a megabyte is 18 MB of resident heap on a device that may
 computed and printed instead of assumed:
 
 ```
-[gclab] cache footprint per thread=535 KB threads=18 total_upper_bound=9 MB
+[gclab] cache footprint per thread=587 KB threads=18 total_upper_bound=10 MB
 [gclab] heap peak_used=650 MB max=3996 MB (16% of max)
 ```
 
-535 KB per thread across five tables, allocated lazily — a thread that never runs
+587 KB per thread across seven tables, allocated lazily — a thread that never runs
 collision code never pays. Halving cost hit rate: `move` went 91.0% → 82.2%,
 `create` 88.4% → 80.2%, `inflate` 87.7% → 79.4%, and the total drop on the superflat rig
 came out at 24.08% in the same run — inside the 15–28% band this document already
@@ -484,6 +501,49 @@ What this does **not** claim: tickChunk share falling 2.75 points is not a 2.75%
 faster server. The share is measured against total tick wall time, which also moves.
 The honest statement is that 5.6 million calls into a 14.6%-of-samples method now run
 a byte check, and the server did not get slower.
+
+## CPU, the second one: `bitstorage-fast-get`
+
+`SimpleBitStorage.get(int)` begins with
+`Validate.inclusiveBetween(0, size - 1, index)`, and `PalettedContainer.get` calls it
+once per block read: millions of times per measured window. The arithmetic after the
+guard is a shift and a mask; the guard is a commons-lang3 call that cannot be inlined
+away and cannot simply be deleted, because an out-of-range index has to keep throwing
+the same exception with the same message.
+
+So it is **moved, not removed**. The hook knows the bound the caller already knows, so
+in-range indices get a transcription of vanilla's own `cellIndex` multiply-shift plus
+`(word >>> offset) & mask`, and out-of-range indices fall through to the original
+method and throw exactly what vanilla threw.
+
+A transcription is the kind of thing that is wrong once and then wrong forever, so it
+is never trusted on its own. `BitStorageParity` runs vanilla and the fast path on the
+same call and compares the returned value: every call in parity mode, one in 64 in
+fast mode. CI fails on a single mismatch, and the numbers below are from live server
+calls, not from a unit test with hand-picked indices:
+
+| job | calls | compared | mismatches |
+| --- | --- | --- | --- |
+| parity (`-PgclabBitStorage=parity`) | 55,848,980 | 55,846,479 | 0 |
+| roam, fast mode | - | 2,666,999 | 0 |
+| server-smoke, fast mode | - | 2,182,668 | 0 |
+
+The baseline runs report `bitstorage mode=off calls=0`, which is the control that says
+the fast path was actually off in the A/B reference run.
+
+Same run `47419052627`:
+
+| rig | baseline | optimized | drop |
+| --- | --- | --- | --- |
+| real terrain roam | 470,317 B/tick | 433,051 B/tick | -7.92% |
+| superflat smoke | 870,574 B/tick | 624,666 B/tick | -28.25% |
+
+What this does **not** claim: `get` allocates nothing on a hit, so this is not an
+allocation win of its own and it is not quoted as one. It is a call-cost removal, and
+its acceptance rests on two things only: 58 million live comparisons with zero
+differences, and the full-stack A/B not regressing (roam p99 +22.9%, max +7.43%,
+chunk_gen drift 0.71% - inside the gate that already accepts this much noise at
+n=2400).
 
 ## Open leads
 
