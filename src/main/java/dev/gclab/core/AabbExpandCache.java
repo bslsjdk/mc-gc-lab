@@ -19,16 +19,24 @@ import net.minecraft.world.phys.AABB;
  * two ways, this table needs more ways; if {@code cold} dominates, it is already
  * as good as it gets and more entries would only cost memory.
  *
- * <p>Entry count is unchanged at 2048 (bits 10 x 2 ways), so this experiment costs
- * no extra heap on a small-heap device.
+ * <p>Result of that question (run {@code 47408791059}): on flat ground the second way
+ * is enough (93.1% hit rate, cold 1,364 vs conflict 116,319), but on real terrain it is
+ * not (55.9%, cold 1,483 vs conflict 249,143). 99.4% of the misses on real terrain are
+ * conflicts, which is the same signature {@code ShapeMoveCache} had before it went
+ * 4-way, so the ways go up here too.
+ *
+ * <p>Entry count stays at 2048 (bits 9 x 4 ways) so the heap cost does not move: this
+ * is an associativity experiment, not a bigger table. If {@code conflict} does not fall
+ * in the next run, the answer is that the working set is simply larger than 2048 entries
+ * and the way count is not the problem.
  */
 public final class AabbExpandCache {
 
-    private static final int BITS = Integer.getInteger("gclab.cache.aabbExpandBits", 10);
+    private static final int BITS = Integer.getInteger("gclab.cache.aabbExpandBits", 9);
     private static final int SIZE = 1 << BITS;
     private static final int MASK = SIZE - 1;
 
-    private static final int WAYS = Integer.getInteger("gclab.cache.aabbExpandWays", 2);
+    private static final int WAYS = Integer.getInteger("gclab.cache.aabbExpandWays", 4);
     private static final int WAY_MASK = WAYS - 1;
 
     private static final ThreadLocal<AabbExpandCache> LOCAL =
