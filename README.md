@@ -32,14 +32,14 @@ and optimized in the same job, `chunk_gen` drift 1.12% (same work):
 
 Same jar also drops 21.24% on the superflat smoke run (`population drift 0.00%`).
 
-Latest full-stack run `47419052627` (all seven, real server, 2400 ticks each):
+Latest full-stack run `47497659218` (all seven, real server, 2400 ticks each):
 
-| rig | baseline | optimized | drop | p99 |
-| --- | --- | --- | --- | --- |
-| real terrain roam | 470,317 B/tick | 433,051 B/tick | **-7.92%** | +22.9% |
-| superflat smoke | 870,574 B/tick | 624,666 B/tick | **-28.25%** | +20.5% |
+| rig | baseline | optimized | drop | p99 | max |
+| --- | --- | --- | --- | --- | --- |
+| real terrain roam | 480,322 B/tick | 427,202 B/tick | **-11.06%** | +11.4% | **-49.6%** |
+| superflat smoke | 870,574 B/tick | 624,666 B/tick | **-28.25%** | +20.5% | -7.5% |
 
-Same code, five real-terrain runs: **-12.23%, -9.01%, -4.98%, -4.98%, -7.92%**. The spread is
+Same code, six real-terrain runs: **-12.23%, -9.01%, -4.98%, -4.98%, -7.92%, -11.06%**. The spread is
 run-to-run variance (chunk generation share differs by a couple of points between
 runs), not three different builds. The honest floor is **~5% less allocation per tick
 on real terrain**, with -9% typical; tail latency has gone both ways and is not a
@@ -80,7 +80,7 @@ source was a data structure rebuilt on every read:
 | optimization | what it stops rebuilding | measured |
 | --- | --- | --- |
 | `shape-coords-cache` | `CubeVoxelShape#getCoords` → `OffsetDoubleList` + `CubePointRange`, **15.9% of all samples** | 99.4% hit rate |
-| `aabb-expand-cache` | `AABB#expandTowards` → new `AABB` per call | 80.8% hit rate |
+| `aabb-expand-cache` | `AABB#expandTowards` → new `AABB` per call | 93% flat, 58% real terrain (4-way) |
 | `voxelshape-move-cache` | whole-block `VoxelShape.move` | 82.2% hit rate |
 | `shape-create-cache` | `Shapes.create(AABB)` | 80.2% hit rate |
 | `aabb-inflate-cache` | `AABB#inflate(double)` | 79.4% hit rate |
@@ -145,7 +145,7 @@ Per-thread footprint, worst case:
 | `ShapeMoveCache` | 2048 x 4 ways | ~162 KB |
 | `ShapeCreateCache` | 2048 | ~114 KB |
 | `AabbInflateCache` | 1024 x 2 ways | ~131 KB |
-| `AabbExpandCache` | 1024 x 2 ways | ~163 KB |
+| `AabbExpandCache` | 512 x 4 ways | ~163 KB |
 | `CoordsCache` | 1024 | ~17 KB |
 | total (all five) | | **587 KB** |
 
