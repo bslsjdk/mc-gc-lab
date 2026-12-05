@@ -30,7 +30,7 @@ gradle bench              # 输出 BENCH_RESULT=PASS，alloc_ratio=0.0000
 gradle runPackagedServer  # 真实 dedicated server，日志出现 [gclab] tick allocation probe active
 ```
 
-CI：`.github/workflows/ci.yml`，两个 job：`build`（selfTest + bench）和 `server-smoke`（云端真服务器）。
+CI：`.github/workflows/ci.yml`，五个 job：`build`、`native`、`server-smoke`、`roam`（真实地形持续加载 A/B）、`parity`（3,174 条碰撞查询指纹 + bitstorage 全量对拍）。
 
 ## 4. 铁律
 
@@ -50,6 +50,32 @@ CI：`.github/workflows/ci.yml`，两个 job：`build`（selfTest + bench）和 
 | T4 | 网络扇出：每 tick 每观察者一个 `byte[]` → 共享缓冲批量写 | 同上 | 完成：单一 `short[]` 帧缓冲，0 B/iter |
 | T5 | FFM 桥：把 T1-T4 后仍存活的最大分配点搬进堆外 `MemorySegment`（`java.lang.foreign`），让 GC 看不见 | 特性开关保护，native 缺失时必须报错而非降级 | 完成：`OffHeapBlockIds`，`-Dgclab.ffm=true`，8 MiB 堆外，遍历 0 B |
 
+## 5b. 第二阶段进度（2026-12-05）
+
+七个优化已全部合入 main，CI 五 job 全绿（`build` / `native` / `server-smoke` / `roam` / `parity`）。
+
+| 优化 | 状态 | 最后一次证据 |
+|---|---|---|
+| `voxelshape-move-cache` | 已合入，默认开 | 99%+ 命中，单次 -6.81% |
+| `shape-create-cache` | 已合入 | 80%+ 命中 |
+| `aabb-inflate-cache` | 已合入 | 79% 命中 |
+| `shape-coords-cache` | 已合入 | 99.4% 命中 |
+| `aabb-expand-cache` | 已合入，2-way | run `47408791059`：flat 93.1%，roam 55.9%，miss 99.4% 是 conflict |
+| `fluid-ticking-cache` | 已合入 | 5,643,494 -> 19 次 vanilla body |
+| `bitstorage-fast-get` | 已合入 | run `47419052627`：55.8M 次对拍 0 偏差 |
+
+最终 A/B（run `47419052627`，2400 ticks 各一轮）：roam 470,317 -> 433,051 B/tick（-7.92%，
+chunk_gen drift 0.71%，p99 +22.9%，max +7.43%）；superflat smoke 870,574 -> 624,666 B/tick（-28.25%）。
+
+### 下一步的排队候选（有数据支撑，不是猜测）
+
+1. `aabb-expand-cache` 4-way 或更大表：roam 下 250,626 次 miss 里 249,143 是 conflict，
+   和 `ShapeMoveCache` 升 4-way 前的特征一样。判据是 conflict 下降且 roam drop 提高。
+2. `InsideBlockEffectApplier$StepBasedCollector.flushStep`（5.6%）、`BlockPos.atY`（4.2%）、
+   `CollisionGetter.findSupportingBlock`（4.1%）、`VoxelShape.move` 的 fractional 余数（3.8%）。
+3. native collision kernel 暂不接：roam census 只有 2.40 shapes/call、share_of_tick=3.04%，
+   JNI 边界会吃掉收益。
+
 ## 6. 现状
 
 - 核心库：`Alloc`、`AabbRef`、`Vec3Buffer`、`IntIntCounter`、`ShortList`、`ObjectPool`、
@@ -66,5 +92,5 @@ CI：`.github/workflows/ci.yml`，两个 job：`build`（selfTest + bench）和 
 
 - 云端 dedicated server 跑起来，日志有每 tick 分配字节数和分阶段 B/tick。
 - `gradle bench` 打出 `alloc_ratio=0.0000`，`optimized_by_phase` 四项全 0。
-- 最终产出：一个能塞进 `mods/` 的 NeoForge jar（`build/libs/gclab-0.1.0.jar`），
+- 最终产出：一个能塞进 `mods/` 的 NeoForge jar（`build/libs/gclab-0.4.0.jar`），
   Android/Linux/Windows/macOS 通用；FFM 为可选开关，运行时缺 FFM 会带原因报错，不降级。
