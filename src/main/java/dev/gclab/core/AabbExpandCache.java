@@ -25,19 +25,28 @@ import net.minecraft.world.phys.AABB;
  * conflicts, which is the same signature {@code ShapeMoveCache} had before it went
  * 4-way, so the ways go up here too.
  *
- * <p>First answer (run {@code 47494590578}, 9 bits x 4 ways, same 2048 entries): hit rate
- * 55.9% -> 60.0%, conflict 249,143 -> 217,254, cold 1,483 -> 648. So associativity does
- * help a little, but 99.7% of the remaining misses are still conflicts: the working set
- * is larger than 2048 entries and no way count fixes that.
+ * <p>Measured, three builds, same 2400-tick real-terrain rig:
  *
- * <p>So the table is doubled to 4096 entries (10 bits x 4 ways) and the CI gate asks for
- * a hit rate that a bigger table has to produce, not just a better miss ratio. The heap
- * cost is printed at shutdown: this is 325 KB per thread instead of 163 KB, and that is
- * the trade being tested, not a free win.
+ * <pre>
+ * 2 ways x 1024 slots  hitRate 55.9%  cold 1,483  conflict 249,143
+ * 4 ways x  512 slots  hitRate 60.0%  cold   648  conflict 217,254   (same 2048 entries)
+ * 4 ways x 1024 slots  hitRate 61.7%  cold 1,433  conflict 190,219   (4096 entries, +162 KB)
+ * </pre>
+ *
+ * <p>So associativity is worth something and table size is worth almost nothing: doubling
+ * the entries bought 1.7 points for 162 KB per thread, and 99.25% of the remaining misses
+ * are still conflicts. The working set is not 2048 keys, it is closer to "every box the
+ * entity population produces", which no bounded table covers. This ships at 4 ways x 512
+ * slots: it is the same 2048 entries as before, so it costs no heap, and it is 4.1 points
+ * of hit rate better than 2 ways. The 4096-entry build was measured and rejected.
+ *
+ * <p>The honest conclusion is that this cache is at its useful limit and the next win on
+ * real terrain is elsewhere (see the allocation census in OPTIMIZATIONS.md), not a bigger
+ * version of this table.
  */
 public final class AabbExpandCache {
 
-    private static final int BITS = Integer.getInteger("gclab.cache.aabbExpandBits", 10);
+    private static final int BITS = Integer.getInteger("gclab.cache.aabbExpandBits", 9);
     private static final int SIZE = 1 << BITS;
     private static final int MASK = SIZE - 1;
 
