@@ -610,10 +610,13 @@ jobs:
           share = e_conf * 100.0 / max(e_miss, 1)
           print('expand ways=%d bits=%d hitRate=%.1f%% cold=%d conflict=%d '
                 'conflict_share=%.2f%%' % (e_ways, e_bits, e_rate, e_cold, e_conf, share))
-          if e_ways != 4 or e_bits != 9:
-              print('expand cache is not the 4-way/9-bit build under test'); sys.exit(1)
-          if share > 99.0:
-              print('four ways did not reduce the conflict share (still %.2f%%)' % share)
+          if e_ways != 4 or e_bits != 10:
+              print('expand cache is not the 4-way/10-bit build under test'); sys.exit(1)
+          # 2048 entries measured 55.9% (2-way) and 60.0% (4-way) with conflicts still
+          # dominating. Doubling the table has to buy a hit rate, not a story: below 70%
+          # the extra 162 KB per thread is not justified and this build does not ship.
+          if e_rate < 70.0:
+              print('4096 entries only reached %.1f%% hit rate: revert to the smaller table' % e_rate)
               sys.exit(1)
 
           # What the native kernel could possibly buy. share is the fraction of
