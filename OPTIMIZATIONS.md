@@ -365,21 +365,34 @@ The zero-delta case is deliberately not cached: vanilla returns the receiver its
 there and allocates nothing, so caching it would only add a lookup.
 
 Then it was asked the same question the `move` cache answered: are the misses cold or
-collisions? Two ways per slot, entry count unchanged (1024 slots x 2), with `cold` and
-`conflict` counters. Run `47408791059`, five jobs green:
+collisions? Three builds, same 2400-tick real-terrain rig, `cold`/`conflict` counters on:
 
-| rig | hits / misses | hit rate | cold | conflict |
+| build | entries | hit rate | cold | conflict |
 | --- | --- | --- | --- | --- |
-| superflat smoke | 1,600,371 / 117,683 | 93.1% | 1,364 | 116,319 |
-| real terrain roam | 318,407 / 250,626 | 55.9% | 1,483 | 249,143 |
+| 2 ways x 1024 slots | 2048 | 55.9% | 1,483 | 249,143 |
+| 4 ways x 512 slots | 2048 | 58.0% | 649 | 233,801 |
+| 4 ways x 1024 slots | 4096 (+162 KB/thread) | 61.7% | 1,433 | 190,219 |
 
-On flat ground the second way is almost free. On real terrain the miss is **99.4%
-conflict** (249,143 of 250,626): the table is too small for the working set, not cold.
-That is the same signature `ShapeMoveCache` had before it went 4-way, so a 4-way or a
-larger table is a measured candidate rather than a guess. It ships as 2-way for now
-because the full stack still measures -7.92% roam allocation with it in (run
-`47419052627`), and the next experiment has to show `conflict` falling before it
-replaces this one.
+Two things fell out of that table and both are uncomfortable:
+
+- **Associativity helps, but only a little.** Four ways bought ~2 points of hit rate for
+  free (same 2048 entries), so that part ships.
+- **The table size is not the problem.** Doubling to 4096 entries bought 1.7 more points
+  for 162 KB per thread, and **99.25% of the remaining misses were still conflicts**. That
+  build was measured and rejected — the CI gate that had asked for 70% failed it, which is
+  the gate doing its job rather than the number being quietly dropped.
+
+The honest reading: the working set here is roughly "every box the entity population
+produces", and no bounded table covers that. This cache is at its useful limit at 4 ways
+x 512 slots. On flat ground it is 93% and pays for itself; on real terrain it is 58% and
+what it does not serve, vanilla allocates. The next win on real terrain is elsewhere.
+
+Final A/B with the shipping build (run `47497659218`, five jobs green): roam 480,322 ->
+427,202 B/tick (**-11.06%**), chunk_gen drift 0.37%, p99 3.06 -> 3.41 ms (+11.4%), max
+21.13 -> 10.66 ms (**-49.55%**).
+
+The zero-delta case is deliberately not cached: vanilla returns the receiver itself
+there and allocates nothing, so caching it would only add a lookup.
 
 ### Memory: a memo table is not free, so shrink it and report it
 
