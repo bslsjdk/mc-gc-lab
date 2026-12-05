@@ -387,9 +387,11 @@ produces", and no bounded table covers that. This cache is at its useful limit a
 x 512 slots. On flat ground it is 93% and pays for itself; on real terrain it is 58% and
 what it does not serve, vanilla allocates. The next win on real terrain is elsewhere.
 
-Final A/B with the shipping build (run `47497659218`, five jobs green): roam 480,322 ->
-427,202 B/tick (**-11.06%**), chunk_gen drift 0.37%, p99 3.06 -> 3.41 ms (+11.4%), max
-21.13 -> 10.66 ms (**-49.55%**).
+Final A/B with the shipping build (run `47499114276`, five jobs green): roam 461,115 ->
+409,145 B/tick (**-11.27%**), expand hit rate 59.5%, chunk_gen drift 0.58%, p99 2.39 ->
+2.81 ms (+17.6%), max 12.46 -> 10.78 ms (-13.5%). The run before it (`47497659218`) with
+the same build measured -11.06% and a 58.0% hit rate, so ~11% roam and ~58-60% hit rate
+are the repeatable numbers; the tail moved in different directions in the two runs.
 
 The zero-delta case is deliberately not cached: vanilla returns the receiver itself
 there and allocates nothing, so caching it would only add a lookup.
