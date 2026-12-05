@@ -361,6 +361,9 @@ path that asks the same question 167 times for every time the answer changes.
 entity motion asks for the same box grown by the same vector every tick. Pure function
 of nine doubles, immutable result. Measured **80.8% hit rate on 1.8M lookups**.
 
+The zero-delta case is deliberately not cached: vanilla returns the receiver itself
+there and allocates nothing, so caching it would only add a lookup.
+
 Then it was asked the same question the `move` cache answered: are the misses cold or
 collisions? Two ways per slot, entry count unchanged (1024 slots x 2), with `cold` and
 `conflict` counters. Run `47408791059`, five jobs green:
@@ -378,9 +381,6 @@ because the full stack still measures -7.92% roam allocation with it in (run
 `47419052627`), and the next experiment has to show `conflict` falling before it
 replaces this one.
 
-The zero-delta case is deliberately not cached: vanilla returns the receiver itself
-there and allocates nothing, so caching it would only add a lookup.
-
 ### Memory: a memo table is not free, so shrink it and report it
 
 Every table is per-thread, and "per-thread" is where a cache quietly becomes a memory
@@ -393,7 +393,7 @@ computed and printed instead of assumed:
 [gclab] heap peak_used=650 MB max=3996 MB (16% of max)
 ```
 
-587 KB per thread across seven tables, allocated lazily — a thread that never runs
+587 KB per thread across five tables, allocated lazily — a thread that never runs
 collision code never pays. Halving cost hit rate: `move` went 91.0% → 82.2%,
 `create` 88.4% → 80.2%, `inflate` 87.7% → 79.4%, and the total drop on the superflat rig
 came out at 24.08% in the same run — inside the 15–28% band this document already
