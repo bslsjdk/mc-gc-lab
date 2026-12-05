@@ -25,14 +25,19 @@ import net.minecraft.world.phys.AABB;
  * conflicts, which is the same signature {@code ShapeMoveCache} had before it went
  * 4-way, so the ways go up here too.
  *
- * <p>Entry count stays at 2048 (bits 9 x 4 ways) so the heap cost does not move: this
- * is an associativity experiment, not a bigger table. If {@code conflict} does not fall
- * in the next run, the answer is that the working set is simply larger than 2048 entries
- * and the way count is not the problem.
+ * <p>First answer (run {@code 47494590578}, 9 bits x 4 ways, same 2048 entries): hit rate
+ * 55.9% -> 60.0%, conflict 249,143 -> 217,254, cold 1,483 -> 648. So associativity does
+ * help a little, but 99.7% of the remaining misses are still conflicts: the working set
+ * is larger than 2048 entries and no way count fixes that.
+ *
+ * <p>So the table is doubled to 4096 entries (10 bits x 4 ways) and the CI gate asks for
+ * a hit rate that a bigger table has to produce, not just a better miss ratio. The heap
+ * cost is printed at shutdown: this is 325 KB per thread instead of 163 KB, and that is
+ * the trade being tested, not a free win.
  */
 public final class AabbExpandCache {
 
-    private static final int BITS = Integer.getInteger("gclab.cache.aabbExpandBits", 9);
+    private static final int BITS = Integer.getInteger("gclab.cache.aabbExpandBits", 10);
     private static final int SIZE = 1 << BITS;
     private static final int MASK = SIZE - 1;
 
