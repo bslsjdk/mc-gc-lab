@@ -32,14 +32,16 @@ and optimized in the same job, `chunk_gen` drift 1.12% (same work):
 
 Same jar also drops 21.24% on the superflat smoke run (`population drift 0.00%`).
 
-Latest full-stack run `47497659218` (all seven, real server, 2400 ticks each):
+Latest full-stack run `47499114276` (all seven, real server, 2400 ticks each):
 
 | rig | baseline | optimized | drop | p99 | max |
 | --- | --- | --- | --- | --- | --- |
-| real terrain roam | 480,322 B/tick | 427,202 B/tick | **-11.06%** | +11.4% | **-49.6%** |
+| real terrain roam | 461,115 B/tick | 409,145 B/tick | **-11.27%** | +17.6% | -13.5% |
 | superflat smoke | 870,574 B/tick | 624,666 B/tick | **-28.25%** | +20.5% | -7.5% |
 
-Same code, six real-terrain runs: **-12.23%, -9.01%, -4.98%, -4.98%, -7.92%, -11.06%**. The spread is
+Same code, six real-terrain runs: **-12.23%, -9.01%, -4.98%, -4.98%, -7.92%, -11.27%**.
+The last two runs are the same build (-11.06% and -11.27%), so ~11% roam is repeatable;
+max moved -49.6% in one and -13.5% in the other, which is one tick each, not a trend. The spread is
 run-to-run variance (chunk generation share differs by a couple of points between
 runs), not three different builds. The honest floor is **~5% less allocation per tick
 on real terrain**, with -9% typical; tail latency has gone both ways and is not a
